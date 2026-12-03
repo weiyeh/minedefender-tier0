@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minedefender.local/contracts/I1/schema/orecart_tier0.schema.json",
+  "title": "I1 OreCart Tier 0 connection_metadata row (data-schema, schema_version 1)",
+  "description": "One connection-metadata record in the Tier 0 OreCart (C01; TOPOLOGY I1). R4: never TLS interception; R21: metadata only, so exactly host, port, bytes, timing, protocol and class, never a path, query, header, body or SNI. R41 / R48: written only while the class's capture switch is on. R2: the rows are the customer's own data. Mirrors contracts/I1/schema/orecart_tier0.sql; additive-only migrations. Closed schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ts_start", "ts_end", "dst_host", "dst_port", "bytes_up", "bytes_down", "protocol", "class", "schema_version"],
+  "properties": {
+    "ts_start": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+    },
+    "ts_end": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+    },
+    "dst_host": {
+      "description": "Destination host as the client named it (name or IP literal); lowercase.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 253
+    },
+    "dst_port": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "bytes_up": { "type": "integer", "minimum": 0 },
+    "bytes_down": { "type": "integer", "minimum": 0 },
+    "protocol": {
+      "description": "connect: a CONNECT tunnel spliced byte-for-byte; http: an absolute-form plain HTTP request forwarded.",
+      "type": "string",
+      "enum": ["connect", "http"]
+    },
+    "class": {
+      "description": "Catalogue class by longest suffix match, else the registrable domain (R70 stand-in A-5).",
+      "type": "string",
+      "pattern": "^[a-z0-9._:-]{1,253}$"
+    },
+    "schema_version": { "type": "integer", "const": 1 }
+  }
+}

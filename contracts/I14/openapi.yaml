@@ -1,0 +1,219 @@
+openapi: 3.1.0
+info:
+  title: MineDefender I14 - Anonymous Message Service, Layer-2-facing side
+  version: 1.0.0
+  description: |
+    TOPOLOGY §4 I14: `openapi` kind. Served by `md-layer1` (port 8101) to Layer-2 services.
+    Rulings R24 (Layer-1 holds the transaction-to-box mapping; Layer-2 never sees it),
+    R105 (a fresh customer_id per transaction; the lookup table stays in Layer-1) and
+    R106 (replies are routed back by that table). Every operation requires the
+    `layer2Token` bearer (`MD_LAYER2_TOKEN`).
+
+    Privacy contract: no response of this interface carries any box identity. The
+    response schemas below are closed and contain only transaction_id, customer_id,
+    product_ref, received_at and body. The box-side message shapes live in
+    `messages/agent_message.schema.json` and `messages/service_reply.schema.json`.
+servers:
+  - url: http://layer1:8101
+    description: compose network
+  - url: http://127.0.0.1:8101
+    description: local
+security:
+  - layer2Token: []
+tags:
+  - name: transactions
+paths:
+  /v2/transactions:
+    get:
+      tags: [transactions]
+      operationId: listTransactions
+      summary: List recent transactions (newest first)
+      security:
+        - layer2Token: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        '200':
+          description: Transactions visible to Layer-2 (R24, R105)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TransactionSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v2/transactions/{customer_id}:
+    get:
+      tags: [transactions]
+      operationId: getTransaction
+      summary: One transaction with its body
+      security:
+        - layer2Token: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+      responses:
+        '200':
+          description: The transaction (R24, R105)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /v2/transactions/{customer_id}/reply:
+    post:
+      tags: [transactions]
+      operationId: replyToTransaction
+      summary: Reply to the originating box through its mailbox (R106)
+      description: |
+        Layer-1 looks the mailbox up in its lookup table, seals a `service.reply`
+        to the box's ML-KEM-768 key, signs it with Layer-1's ML-DSA-65 key
+        (`sender: layer1`) and drops it into the box's mailbox. The caller never
+        learns which mailbox that is.
+      security:
+        - layer2Token: []
+      parameters:
+        - $ref: '#/components/parameters/CustomerId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplyRequest'
+      responses:
+        '202':
+          description: Accepted by the mailbox
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplyAccepted'
+        '400':
+          description: Not JSON, missing `body`, or the reply fails the service.reply schema
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          description: Body exceeds 64 KiB canonical
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The mailbox is unavailable or no longer knows the box
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  securitySchemes:
+    layer2Token:
+      type: http
+      scheme: bearer
+      description: Service token of the Layer-2 side (`MD_LAYER2_TOKEN`).
+  parameters:
+    CustomerId:
+      name: customer_id
+      in: path
+      required: true
+      description: The per-transaction customer id Layer-1 assigned (R105).
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+  responses:
+    Unauthorized:
+      description: Missing or invalid layer2Token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Unknown customer_id
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    TransactionSummary:
+      type: object
+      additionalProperties: false
+      required: [transaction_id, customer_id, product_ref, received_at]
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+          description: Assigned by Layer-1 per message.
+        customer_id:
+          type: string
+          format: uuid
+          description: Assigned by Layer-1, fresh per transaction (R105); never equal to any box identity.
+        product_ref:
+          type: string
+          minLength: 1
+          maxLength: 256
+        received_at:
+          type: string
+          format: date-time
+    TransactionDetail:
+      type: object
+      additionalProperties: false
+      required: [transaction_id, customer_id, product_ref, received_at, body]
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+        customer_id:
+          type: string
+          format: uuid
+        product_ref:
+          type: string
+          minLength: 1
+          maxLength: 256
+        received_at:
+          type: string
+          format: date-time
+        body:
+          description: The agent's body, any JSON of at most 64 KiB canonical.
+    ReplyRequest:
+      type: object
+      additionalProperties: false
+      required: [body]
+      properties:
+        body:
+          description: Any JSON of at most 64 KiB canonical.
+    ReplyAccepted:
+      type: object
+      additionalProperties: false
+      required: [transaction_id, accepted_at]
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+        accepted_at:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          description: Stable machine code (unauthorized, not_found, bad_request, body_too_large, mailbox_unavailable, mailbox_unknown, store).
+        message:
+          type: string

@@ -1,0 +1,429 @@
+# MineDefender Phase 1 — `docker compose up --build` brings the whole slice up.
+#
+# Services (increment 1): mailbox (I19), layer1 (I14/I15/I10/I8), inference-sim (I4) and
+# localdefender-a, the staff dogfood box (R114). Services (increment 2, R116): portal (the
+# landing page and the customer UI, 8000), payments-sim (a Stripe-Checkout-shaped SIMULATOR,
+# 8103, A-11), hosting (the hosting controller, 8104: one container per Tier 0 customer,
+# TOPOLOGY §1) and localdefender-box, a fresh LocalDefender that waits for the customer's
+# migration bundle (R81). Docker/compose stands in for the LXC host (A-3). Increment 3 adds
+# `site-image`, a build-only service for the customer's private site image, and the payment
+# mode switch on the portal (MD_PAYMENTS_MODE: `stub` = test payments inside the portal,
+# the default; `sim` = the payments-sim service).
+#
+# CUSTOMER CONTAINERS ARE NOT LISTED HERE. `hosting` creates them on demand through the
+# Docker socket when a customer activates plan 0: name `md-customer-<id>`, image
+# `minedefender/md-localdefender:phase1` (built and tagged by `localdefender-a`), one volume
+# `md-customer-<id>-data` each, joined to this file's default network
+# `minedefender-phase1_default`, and each publishes its proxy on one host port in
+# 20000–20099 (MD_PROXY_PORT_RANGE) with per-customer credentials (A-14). With
+# MD_SITE_ENABLED (default true) every customer gets a SECOND container beside the box:
+# `md-customer-<id>-site` (image `minedefender/md-site:phase1`, built by `site-image`;
+# PocketBase + hooks; listens on 8090 on the compose network only, publishes no host port;
+# volume `md-customer-<id>-site-data` at /pb_data). They are not removed by
+# `docker compose down`; the name filter below matches the box, the site container and both
+# volumes (`md-customer-<id>`, `md-customer-<id>-site`, `md-customer-<id>-data`,
+# `md-customer-<id>-site-data`), so one pair of commands removes everything they left:
+#   docker ps -aq --filter name=md-customer- | xargs -r docker rm -fv
+#   docker volume ls -q --filter name=md-customer- | xargs -r docker volume rm
+#
+# EVERY SECRET BELOW IS A DEV VALUE (`${VAR:-dev-…-change-me}`). They exist so a fresh
+# checkout runs; set the variables in the environment or an .env file before any
+# deployment. MD_SIGNUP_MODE=open on the portal is dev only (Q117): the production default
+# is `invited` (A-13; R63, R114). Transport TLS between containers is a deployment concern;
+# every message that crosses the mailbox is ML-DSA-65-signed and ML-KEM-768+AES-256-GCM-
+# sealed at the application layer (R27).
+
+name: minedefender-phase1
+
+x-healthcheck-defaults: &healthcheck-defaults
+  interval: 5s
+  timeout: 3s
+  retries: 24
+  start_period: 30s
+
+# Every service talks only to its compose-network peers. A proxy configured on the Docker
+# daemon or in ~/.docker/config.json is injected into every container's environment; these
+# explicit empty values win over that injection (the daemon only fills variables that are
+# unset), so no in-cluster call and no healthcheck can be sent to a host-side proxy.
+x-no-proxy: &no-proxy
+  HTTP_PROXY: ""
+  HTTPS_PROXY: ""
+  http_proxy: ""
+  https_proxy: ""
+  NO_PROXY: "*"
+  no_proxy: "*"
+
+services:
+  mailbox:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: mailbox
+    image: minedefender/md-mailbox:phase1
+    environment:
+      <<: *no-proxy
+      MD_BIND: 0.0.0.0:8100
+      MD_DATA_DIR: /data
+      # Dev-only one-time setup codes for hand-started boxes (localdefender-a uses
+      # alpha-code-a; alpha-code-b is spare); stand-in for factory-pressed keys (R68, A-4).
+      # Customer containers get their codes from hosting via POST /v1/admin/setup-codes.
+      MD_SETUP_CODES: alpha-code-a,alpha-code-b
+      # Dev-only service token for the layer1 side (R67). Override in production.
+      MD_LAYER1_TOKEN: ${MD_LAYER1_TOKEN:-dev-layer1-token-change-me}
+      # Dev-only admin token: bearer of POST /v1/admin/setup-codes, used by `hosting` to
+      # allocate one setup code per customer container (R116). Empty = closed.
+      MD_ADMIN_TOKEN: ${MD_ADMIN_TOKEN:-dev-mailbox-admin-token-change-me}
+      MD_TOKEN_TTL_SECS: "3600"
+      MD_TOKEN_GRACE_SECS: "60"
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - mailbox-data:/data
+    ports:
+      - "8100:8100"
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "http://127.0.0.1:8100/healthz"]
+    restart: unless-stopped
+
+  layer1:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: layer1
+    image: minedefender/md-layer1:phase1
+    environment:
+      <<: *no-proxy
+      MD_BIND: 0.0.0.0:8101
+      MD_DATA_DIR: /data
+      MD_MAILBOX_URL: http://mailbox:8100
+      MD_LAYER1_TOKEN: ${MD_LAYER1_TOKEN:-dev-layer1-token-change-me}
+      # Dev-only token for the Layer-2-facing /v2 side (I14). Override in production.
+      MD_LAYER2_TOKEN: ${MD_LAYER2_TOKEN:-dev-layer2-token-change-me}
+      # Same volume as the mailbox: Phase 1 key-custody stand-in (R68, A-4).
+      MD_LAYER1_KEYS_PATH: /data/layer1_keys.json
+      MD_POLL_INTERVAL_MS: "1000"
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - mailbox-data:/data
+    ports:
+      - "8101:8101"
+    depends_on:
+      mailbox:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "http://127.0.0.1:8101/healthz"]
+    restart: unless-stopped
+
+  inference-sim:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: inference-sim
+    image: minedefender/md-inference-sim:phase1
+    environment:
+      <<: *no-proxy
+      MD_BIND: 0.0.0.0:8102
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "8102:8102"
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "http://127.0.0.1:8102/healthz"]
+    restart: unless-stopped
+
+  # The staff dogfood box (R114): a Tier 0 container registered with a hand-issued setup
+  # code, the target of scripts/smoke.sh. Building this service is also what builds and
+  # tags `minedefender/md-localdefender:phase1`, the image `hosting` launches for every
+  # customer container — so `hosting` depends on it being healthy before the first
+  # provision. No MD_PROXY_AUTH here: staff reach it only on the host's loopback.
+  localdefender-a:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: localdefender
+    image: minedefender/md-localdefender:phase1
+    environment:
+      <<: *no-proxy
+      MD_PROXY_BIND: 0.0.0.0:3128
+      MD_MGMT_BIND: 0.0.0.0:8080
+      # Dev-only management token (A-7). Override in production.
+      MD_MGMT_TOKEN: ${MD_MGMT_TOKEN_A:-dev-mgmt-token-a-change-me}
+      MD_MGMT_ALLOWED_CIDRS: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8
+      MD_DATA_DIR: /data
+      MD_MAILBOX_URL: http://mailbox:8100
+      MD_SETUP_CODE: alpha-code-a
+      MD_INFERENCE_URL: http://inference-sim:8102
+      MD_EGRESS_DEFAULT: deny
+      MD_CATALOGUE_PATH: /app/assets/catalogue.json
+      MD_LESSONS_PATH: /app/assets/lessons.json
+      MD_ANCHOR_EVERY_EVENTS: "100"
+      MD_ANCHOR_MAX_INTERVAL_SECS: "900"
+      MD_LOCAL_ANCHOR_PATH: /data/local-anchors.jsonl
+      MD_TELEMETRY_INTERVAL_SECS: "60"
+      MD_TOKEN_ROTATE_SECS: "1800"
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - localdefender-a-data:/data
+    ports:
+      - "13128:3128"
+      - "8080:8080"
+    depends_on:
+      mailbox:
+        condition: service_healthy
+      layer1:
+        condition: service_healthy
+      inference-sim:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "http://127.0.0.1:8080/healthz"]
+    restart: unless-stopped
+
+  # Stands in for the customer's new LocalDefender awaiting the migration bundle (R81,
+  # R116): no setup code, no identity — it boots with MD_AWAIT_IMPORT=true, serves only
+  # /healthz, /v1/identity (`awaiting_import: true`) and POST /v1/account/import, and
+  # answers 503 on the proxy until scripts/demo.sh imports the exported bundle into it.
+  # After the import the audit chain continues from a `restore` entry. To run the demo
+  # again, reset it: docker compose rm -sfv localdefender-box && docker volume rm
+  # minedefender-phase1_localdefender-box-data.
+  localdefender-box:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: localdefender
+    image: minedefender/md-localdefender:phase1
+    environment:
+      <<: *no-proxy
+      MD_PROXY_BIND: 0.0.0.0:3128
+      MD_MGMT_BIND: 0.0.0.0:8080
+      # Dev-only management token (A-7); scripts/demo.sh uses it for the import.
+      MD_MGMT_TOKEN: ${MD_MGMT_TOKEN_BOX:-dev-mgmt-token-box-change-me}
+      MD_MGMT_ALLOWED_CIDRS: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8
+      MD_DATA_DIR: /data
+      MD_MAILBOX_URL: http://mailbox:8100
+      MD_AWAIT_IMPORT: "true"
+      MD_INFERENCE_URL: http://inference-sim:8102
+      MD_EGRESS_DEFAULT: deny
+      MD_CATALOGUE_PATH: /app/assets/catalogue.json
+      MD_LESSONS_PATH: /app/assets/lessons.json
+      MD_ANCHOR_EVERY_EVENTS: "100"
+      MD_ANCHOR_MAX_INTERVAL_SECS: "900"
+      MD_LOCAL_ANCHOR_PATH: /data/local-anchors.jsonl
+      MD_TELEMETRY_INTERVAL_SECS: "60"
+      MD_TOKEN_ROTATE_SECS: "1800"
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - localdefender-box-data:/data
+    ports:
+      - "13129:3128"
+      - "8081:8080"
+    depends_on:
+      mailbox:
+        condition: service_healthy
+      layer1:
+        condition: service_healthy
+      inference-sim:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "http://127.0.0.1:8080/healthz"]
+    restart: unless-stopped
+
+  # Stripe-Checkout-shaped payment SIMULATOR (A-11; R36 card first). Needed only when the
+  # portal runs with MD_PAYMENTS_MODE=sim; idle in the default `stub` mode. No money moves, no
+  # card data exists; sessions live in memory. The browser is sent to MD_PUBLIC_URL by the
+  # portal, so it must be reachable from the operator's browser (host port 8103). The
+  # webhook goes to the portal over the compose network and is signed with
+  # HMAC-SHA3-256(MD_PAYMENTS_WEBHOOK_SECRET). No depends_on portal (the portal depends on
+  # this service); the webhook is retried.
+  payments-sim:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: payments-sim
+    image: minedefender/md-payments-sim:phase1
+    environment:
+      <<: *no-proxy
+      MD_BIND: 0.0.0.0:8103
+      MD_PUBLIC_URL: ${MD_PAYMENTS_PUBLIC_URL:-http://localhost:8103}
+      MD_PORTAL_WEBHOOK_URL: http://portal:8000/webhooks/payments
+      # Dev-only webhook secret shared with the portal. Override in production.
+      MD_PAYMENTS_WEBHOOK_SECRET: ${MD_PAYMENTS_WEBHOOK_SECRET:-dev-payments-webhook-secret-change-me}
+      # Dev-only API key the portal presents on /v1/*. Override in production.
+      MD_API_KEY: ${MD_PAYMENTS_API_KEY:-dev-payments-api-key-change-me}
+      RUST_LOG: ${RUST_LOG:-info}
+    ports:
+      - "8103:8103"
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "http://127.0.0.1:8103/healthz"]
+    restart: unless-stopped
+
+  # Build-only: this service exists to build and tag `minedefender/md-site:phase1` (Dockerfile
+  # target `site`: PocketBase + the hooks + htmx), the image `hosting` launches as every
+  # customer's SECOND container. Same pattern as `localdefender-a` (building the service tags
+  # the image), but the site image needs no standing instance: a PocketBase started without
+  # MD_SITE_TOKEN only refuses requests, so keeping one running would be a useless container
+  # (and a bare PocketBase on the network). So it is started once with a no-op entrypoint,
+  # exits 0 at once (`restart: "no"`, no published port, healthcheck disabled), and `hosting`
+  # waits for `service_completed_successfully`, i.e. for the build to have finished and the
+  # tag to exist, before its first provision. `docker compose up` therefore shows this
+  # service as Exited (0) — that is its normal state.
+  site-image:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: site
+    image: minedefender/md-site:phase1
+    entrypoint: ["/bin/true"]
+    command: []
+    healthcheck:
+      disable: true
+    restart: "no"
+
+  # The hosting controller (TOPOLOGY §1 `hosting`, R116): one container per Tier 0
+  # customer, created after activation, purged after migration (R5). hosting.db is the
+  # only account→container mapping (R24). The portal is its only client (bearer
+  # MD_HOSTING_TOKEN); the browser never talks to it. Host port 8104 is published for
+  # the demo's health check and for operators; the API is bearer-only.
+  hosting:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: hosting
+    image: minedefender/md-hosting:phase1
+    # Runs as root: it drives the Docker daemon through /var/run/docker.sock, which is
+    # root:docker on the host, and the image's non-root user (uid 10001) is not in that
+    # group. This is the dev stand-in for the LXC host (A-3); a deployment gives this
+    # service a socket proxy or a dedicated group instead. Nothing else in the stack is root.
+    user: root
+    environment:
+      <<: *no-proxy
+      MD_BIND: 0.0.0.0:8104
+      MD_DATA_DIR: /data
+      # Dev-only bearer the portal presents. Override in production.
+      MD_HOSTING_TOKEN: ${MD_HOSTING_TOKEN:-dev-hosting-token-change-me}
+      MD_MAILBOX_URL: http://mailbox:8100
+      # The mailbox's MD_ADMIN_TOKEN: hosting allocates one setup code per container.
+      MD_MAILBOX_ADMIN_TOKEN: ${MD_ADMIN_TOKEN:-dev-mailbox-admin-token-change-me}
+      MD_DOCKER_SOCKET: /var/run/docker.sock
+      MD_RUNTIME: docker
+      # The image localdefender-a builds and tags; customer containers run it.
+      MD_LOCALDEFENDER_IMAGE: minedefender/md-localdefender:phase1
+      # This file's default network (`name: minedefender-phase1` + `_default`): customer
+      # containers join it so they reach mailbox/inference-sim by name and hosting reaches
+      # md-customer-<id>:8080 (inside the box's MD_MGMT_ALLOWED_CIDRS).
+      MD_NETWORK: minedefender-phase1_default
+      # What customers put in their device's proxy settings; `localhost` in dev.
+      MD_PUBLIC_HOST: ${MD_PUBLIC_HOST:-localhost}
+      # Host ports published for the customers' proxies, lowest free first (100 customers).
+      MD_PROXY_PORT_RANGE: 20000-20099
+      MD_INFERENCE_URL: http://inference-sim:8102
+      # The private site beside every customer's box (contracts/site/README.md): a second
+      # container `md-customer-<id>-site`, created with the box and lazily on first use for
+      # a customer that has none. `false` = one container per customer, as before.
+      MD_SITE_ENABLED: ${MD_SITE_ENABLED:-true}
+      # The image `site-image` builds and tags.
+      MD_SITE_IMAGE: ${MD_SITE_IMAGE:-minedefender/md-site:phase1}
+      # Optional capacity and resource limits (unset = none; uncomment to use):
+      #   MD_MAX_CUSTOMERS: "50"       refuse customer 51 with 409 at_capacity; unset = the
+      #                                size of MD_PROXY_PORT_RANGE (running out of ports then
+      #                                answers 503 no_ports, as before)
+      #   MD_WARN_CUSTOMERS: "40"      log a capacity warning from this many on (default 80 %
+      #                                of the maximum); GET /v1/capacity reports ok|warn|full
+      #   MD_CUSTOMER_MEMORY_MB: "256" memory limit of each customer's box container
+      #   MD_CUSTOMER_CPUS: "0.5"      CPU limit of each box container
+      #   MD_SITE_MEMORY_MB: "128"     memory limit of each site container
+      #   MD_SITE_CPUS: "0.25"         CPU limit of each site container
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - hosting-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "8104:8104"
+    depends_on:
+      mailbox:
+        condition: service_healthy
+      inference-sim:
+        condition: service_healthy
+      # The customer image must exist before the first provision.
+      localdefender-a:
+        condition: service_healthy
+      # So must the site image (built and tagged by the build-only `site-image`, which exits 0).
+      site-image:
+        condition: service_completed_successfully
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "http://127.0.0.1:8104/healthz"]
+    restart: unless-stopped
+
+  # The landing page, sign-up, payment, activation and the customer UI (R116; A-10 Rust +
+  # htmx + SQLite). Open http://localhost:8000 in a browser. Its own portal.db holds
+  # accounts, subscriptions and the container rows — never a proxy password, management
+  # token, pseudonym or mailbox id (R24, hard rule 4).
+  portal:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: portal
+    image: minedefender/md-portal:phase1
+    environment:
+      <<: *no-proxy
+      MD_BIND: 0.0.0.0:8000
+      MD_DATA_DIR: /data
+      # What the browser uses: the payments return URL is built from it.
+      MD_PUBLIC_URL: ${MD_PORTAL_PUBLIC_URL:-http://localhost:8000}
+      # dev only, Q117; production default is invited (A-13; R63, R114).
+      MD_SIGNUP_MODE: open
+      # Dev-only seed invite codes (one-time) for trying `invited` mode.
+      MD_INVITE_CODES: alpha-invite-1,alpha-invite-2
+      # Dev-only seed admin for /admin. Override in production.
+      MD_ADMIN_EMAIL: ${MD_PORTAL_ADMIN_EMAIL:-admin@example.test}
+      MD_ADMIN_PASSWORD: ${MD_PORTAL_ADMIN_PASSWORD:-dev-portal-admin-password-change-me}
+      MD_HOSTING_URL: http://hosting:8104
+      MD_HOSTING_TOKEN: ${MD_HOSTING_TOKEN:-dev-hosting-token-change-me}
+      # How a customer pays. `stub` (default here): test payments inside the portal at
+      # /pay/test/{id}; no money, no card, no other service, banner "Test payments are on:
+      # no money moves." — MD_PUBLIC_URL above must then be the URL the BROWSER uses.
+      # `sim`: the payments-sim service below (Stripe-Checkout-shaped simulator); then
+      # MD_PAYMENTS_URL / MD_PAYMENTS_API_KEY / the webhook secret are used. (The portal's
+      # own default when the variable is unset is `sim`; this file defaults to `stub`.)
+      MD_PAYMENTS_MODE: ${MD_PAYMENTS_MODE:-stub}
+      MD_PAYMENTS_URL: http://payments-sim:8103
+      MD_PAYMENTS_API_KEY: ${MD_PAYMENTS_API_KEY:-dev-payments-api-key-change-me}
+      MD_PAYMENTS_WEBHOOK_SECRET: ${MD_PAYMENTS_WEBHOOK_SECRET:-dev-payments-webhook-secret-change-me}
+      # Plain http on localhost in dev; "true" behind TLS.
+      MD_COOKIE_SECURE: "false"
+      RUST_LOG: ${RUST_LOG:-info}
+    volumes:
+      - portal-data:/data
+    ports:
+      - "8000:8000"
+    depends_on:
+      hosting:
+        condition: service_healthy
+      # Only `sim` mode needs the simulator. `required: false` lets the portal start when
+      # payments-sim is not started (e.g. `docker compose up portal --no-deps` after
+      # `hosting`, or the service removed in a stub-only deployment); when it is started the
+      # portal still waits for it to be healthy.
+      payments-sim:
+        condition: service_healthy
+        required: false
+    healthcheck:
+      <<: *healthcheck-defaults
+      test: ["CMD", "curl", "--noproxy", "*", "-fsS", "http://127.0.0.1:8000/healthz"]
+    restart: unless-stopped
+
+volumes:
+  # Shared by mailbox and layer1: mailbox.db, layer1.db and layer1_keys.json (A-4).
+  mailbox-data:
+  # The staff dogfood box: identity.json, orecart.db, audit.db, outbox.db.
+  localdefender-a-data:
+  # The customer's new LocalDefender: empty until the migration bundle is imported.
+  localdefender-box-data:
+  # hosting.db — the account→container mapping (R24). Customer containers' volumes
+  # (md-customer-<id>-data) are created by hosting, not by this file.
+  hosting-data:
+  # portal.db — accounts, subscriptions, payments, container rows, onboarding, audit.
+  portal-data:

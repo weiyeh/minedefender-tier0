@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minedefender.local/contracts/I8/feed/telemetry.schema.json",
+  "title": "I8 telemetry.feed (feed-format; also the telemetry.feed mailbox-message)",
+  "description": "Device telemetry window sent to the monitoring sink (TOPOLOGY I8). Principle 1 and R24: aggregate metrics only; every SLI carries a privacy class. R43: counts leave the box only as aggregates per class, never a destination host. A metric whose privacy_class is per-device-local-only must never leave the box: the class is declared here so the sink can refuse the whole feed when one is present. Closed schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["window_start", "window_end", "metrics"],
+  "properties": {
+    "window_start": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+    },
+    "window_end": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "value", "privacy_class"],
+        "properties": {
+          "name": {
+            "description": "Metric name, Prometheus style (connections_total, bytes_total, egress_refused_total).",
+            "type": "string",
+            "pattern": "^[a-z_][a-z0-9_]{0,127}$"
+          },
+          "value": { "type": "number" },
+          "privacy_class": {
+            "description": "R24 / R43: aggregate-k and per-class-count may leave the box; per-device-local-only never does.",
+            "type": "string",
+            "enum": ["aggregate-k", "per-class-count", "per-device-local-only"]
+          },
+          "labels": {
+            "description": "Only the connection class is ever a label; never a host (R43).",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "class": { "type": "string", "pattern": "^[a-z0-9._:-]{1,253}$" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

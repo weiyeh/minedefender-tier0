@@ -1,0 +1,37 @@
+[package]
+name = "md-inference-sim"
+description = "MineDefender Phase 1: I4 canned OpenAI-compatible completions (R3, R51; A-9 simulator)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "md-inference-sim"
+path = "src/main.rs"
+
+# Dependency list kept identical to the workspace stub so Cargo.lock stays as resolved by
+# the workspace owner; the simulator itself uses axum, tokio, serde, serde_json, uuid,
+# anyhow, tracing, tracing-subscriber and (tests only) tower.
+[dependencies]
+md-core = { path = "../md-core" }
+axum = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+ipnet = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

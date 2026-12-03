@@ -1,0 +1,783 @@
+# NOT NORMATIVE. contracts/site/README.md is the contract; this document is a machine-readable
+# transcription of its section 4 (the routes the site container serves) and section 3 (the token).
+# Where the two differ, the README wins and this file is wrong. Sections 6 and 7 (the hosting
+# relay and the portal relay) are not described here: they add an allowlist, a CSRF header and
+# four security headers around exactly these routes.
+openapi: 3.0.3
+info:
+  title: MineDefender customer site (the private htmx + PocketBase backend of one hosted customer)
+  version: "1"
+  description: |
+    One site container `md-customer-<id>-site` per activated customer, listening on 8090 on the
+    customer network only. Every request except `GET /api/health` carries `X-MD-Site-Token`.
+    Box-backed routes call the customer's own box (default deny, hash-chained audit log); the
+    site stores only preferences and device names. Errors are JSON `{ "error", "message" }`.
+    A box that does not answer or answers 5xx (or 401, 403, or an unexpected status) gives
+    `502 box_unavailable`; a box 400, 404, 409 or 422 is passed through with the box's own code.
+servers:
+  - url: http://md-customer-{id}-site:8090
+    variables:
+      id:
+        default: "00000000-0000-0000-0000-000000000000"
+security:
+  - siteToken: []
+tags:
+  - name: page
+    description: Section 4.1, the page and its assets.
+  - name: api
+    description: Section 4.2, the JSON API under /api/md.
+  - name: ui
+    description: Section 4.3, HTML fragments for htmx under /ui. A problem is reported as a sentence inside the fragment with status 200.
+paths:
+  /api/health:
+    get:
+      tags: [page]
+      summary: Health check (PocketBase built-in; the only route without a token)
+      security: []
+      responses:
+        "200":
+          description: Healthy.
+          content:
+            application/json:
+              schema:
+                type: object
+  /:
+    get:
+      tags: [page]
+      summary: The one page
+      description: |
+        All URLs in it are relative (`ui/…`, `assets/…`). Contains
+        `<meta name="md-csrf" content="__MD_CSRF__">`; the portal replaces the literal
+        `__MD_CSRF__` with the session's CSRF token. No inline script.
+      responses:
+        "200":
+          description: The page.
+          content:
+            text/html:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /assets/{file}:
+    get:
+      tags: [page]
+      summary: A static asset (htmx.min.js, site.css or site.js only)
+      parameters:
+        - name: file
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z0-9._-]{1,64}$"
+            enum: [htmx.min.js, site.css, site.js]
+      responses:
+        "200":
+          description: The file (`text/javascript` or `text/css`).
+          content:
+            text/javascript:
+              schema:
+                type: string
+            text/css:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: A malformed file name (`invalid_asset`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/md/status:
+    get:
+      tags: [api]
+      summary: Reachability of the box and the state of its audit chain
+      description: Always 200. A box that is down gives `box_reachable:false, audit:null, classes:0, pending_notices:0`.
+      responses:
+        "200":
+          description: Status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/md/switchboard:
+    get:
+      tags: [api]
+      summary: The box's switchboard, unchanged
+      responses:
+        "200":
+          description: The box's `GET /v1/switchboard` body (an object keyed by class).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/BoxUnavailable"
+  /api/md/switchboard/{class}:
+    put:
+      tags: [api]
+      summary: Change the egress and/or capture switch of one class
+      description: |
+        At least one key. Any other key, including `refine_and_sell`, is
+        `422 not_available_on_hosted` and the box is not called (R1).
+      parameters:
+        - $ref: "#/components/parameters/Class"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SwitchPatch"
+      responses:
+        "200":
+          description: The box's `PUT /v1/switchboard/{class}` body.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "422":
+          description: "`invalid_class`, `not_available_on_hosted`, or the box's own 422."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/BoxUnavailable"
+  /api/md/notices:
+    get:
+      tags: [api]
+      summary: The box's pending notices
+      responses:
+        "200":
+          description: The box's `GET /v1/notices` body.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/BoxUnavailable"
+  /api/md/notices/{id}/{action}:
+    post:
+      tags: [api]
+      summary: Act on a notice (enable egress or capture for its class)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [enable_egress, enable_capture]
+      responses:
+        "200":
+          description: The box's answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The box's own `not_found` (unknown notice).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "`invalid_notice_id` or `invalid_action`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/BoxUnavailable"
+  /api/md/activity:
+    get:
+      tags: [api]
+      summary: Recent switch activity from the box
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: The box's `GET /v1/activity?limit=` body.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          description: "`invalid_limit`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/BoxUnavailable"
+  /api/md/activity/{seq}/undo:
+    post:
+      tags: [api]
+      summary: Undo one switch change (the box does the undo and audits it)
+      parameters:
+        - name: seq
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9]+$"
+      responses:
+        "200":
+          description: The box's answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: The box's own 409 (the event cannot be undone).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          description: "`invalid_seq`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/BoxUnavailable"
+  /api/md/tracker:
+    get:
+      tags: [api]
+      summary: The box's education tracker view
+      responses:
+        "200":
+          description: The box's `GET /v1/education/tracker-view` body.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/BoxUnavailable"
+  /api/md/coverage:
+    get:
+      tags: [api]
+      summary: What is recorded, what is not, what is not covered (the fixed statements of section 5)
+      responses:
+        "200":
+          description: Nine fixed sentences; see section 5 of the README for their exact text.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Coverage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/md/preferences:
+    get:
+      tags: [api]
+      summary: The customer's preferences (defaults `""`, `""`, `true`)
+      responses:
+        "200":
+          description: The stored preferences.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Preferences"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    put:
+      tags: [api]
+      summary: "Change preferences (a partial object: only the keys given change)"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PreferencesPatch"
+      responses:
+        "200":
+          description: The stored object.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Preferences"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "422":
+          description: "`invalid_preferences` (unknown key or bad value)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/md/devices:
+    get:
+      tags: [api]
+      summary: The customer's devices, ordered by added_at
+      responses:
+        "200":
+          description: The devices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Device"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [api]
+      summary: Add a device (at most 50)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewDevice"
+      responses:
+        "201":
+          description: The created device.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Device"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "`too_many_devices` (more than 50)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          $ref: "#/components/responses/BodyTooLarge"
+        "422":
+          description: "`invalid_device`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/md/devices/{id}:
+    delete:
+      tags: [api]
+      summary: Remove a device
+      parameters:
+        - $ref: "#/components/parameters/DeviceId"
+      responses:
+        "204":
+          description: Removed.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: "`invalid_device_id`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/md/export:
+    get:
+      tags: [api]
+      summary: Everything the site itself stores (for the portal's "My data" download)
+      responses:
+        "200":
+          description: Preferences and devices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [preferences, devices]
+                properties:
+                  preferences:
+                    $ref: "#/components/schemas/Preferences"
+                  devices:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Device"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/status:
+    get:
+      tags: [ui]
+      summary: Fragment with root id md-status
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/notices:
+    get:
+      tags: [ui]
+      summary: Fragment with root id md-notices
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/notices/{id}/{action}:
+    post:
+      tags: [ui]
+      summary: Act on a notice; returns the refreshed md-notices fragment
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: action
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [enable_egress, enable_capture]
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/switchboard:
+    get:
+      tags: [ui]
+      summary: Fragment with root id md-switchboard
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/switchboard/{class}:
+    put:
+      tags: [ui]
+      summary: Change one switch; returns the refreshed md-switchboard fragment
+      parameters:
+        - $ref: "#/components/parameters/Class"
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [switch, value]
+              properties:
+                switch:
+                  type: string
+                  enum: [egress, capture]
+                value:
+                  type: string
+                  enum: ["on", "off"]
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/activity:
+    get:
+      tags: [ui]
+      summary: Fragment with root id md-activity
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/activity/{seq}/undo:
+    post:
+      tags: [ui]
+      summary: Undo one switch change; returns the refreshed md-activity fragment
+      parameters:
+        - name: seq
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[0-9]+$"
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/tracker:
+    get:
+      tags: [ui]
+      summary: Fragment with root id md-tracker
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/devices:
+    get:
+      tags: [ui]
+      summary: Fragment with root id md-devices
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      tags: [ui]
+      summary: Add a device; returns the refreshed md-devices fragment
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [name, kind]
+              properties:
+                name:
+                  type: string
+                kind:
+                  type: string
+                  enum: [phone, tablet, computer, tv, other]
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/devices/{id}:
+    delete:
+      tags: [ui]
+      summary: Remove a device; returns the refreshed md-devices fragment
+      parameters:
+        - $ref: "#/components/parameters/DeviceId"
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /ui/preferences:
+    get:
+      tags: [ui]
+      summary: Fragment with root id md-preferences
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    put:
+      tags: [ui]
+      summary: Change preferences; returns the refreshed md-preferences fragment
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                display_name:
+                  type: string
+                  maxLength: 64
+                default_device:
+                  type: string
+                  enum: [iphone, android, windows, mac, ""]
+                notify_new_class:
+                  type: string
+                  enum: ["on", "off"]
+      responses:
+        "200":
+          $ref: "#/components/responses/Fragment"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+components:
+  securitySchemes:
+    siteToken:
+      type: apiKey
+      in: header
+      name: X-MD-Site-Token
+      description: 32 random bytes, base64url, per customer; known to hosting only. Compared in constant time (section 3).
+  parameters:
+    Class:
+      name: class
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[a-z0-9._:-]{1,253}$"
+        description: Also contains no `..`.
+    DeviceId:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[a-z0-9]{1,32}$"
+  responses:
+    Unauthorized:
+      description: Missing or wrong site token; nothing else happened.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "`not_found`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BodyTooLarge:
+      description: "A request body over 64 KiB: `413 body_too_large`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    BoxUnavailable:
+      description: "The box did not answer, answered 5xx, 401, 403 or an unexpected status: `502 box_unavailable`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Fragment:
+      description: An HTML fragment with a stable root id. A box that is down gives a plain sentence inside the fragment, still 200.
+      content:
+        text/html:
+          schema:
+            type: string
+  schemas:
+    Error:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          description: A stable code (`unauthorized`, `not_found`, `box_unavailable`, `body_too_large`, `invalid_class`, `invalid_notice_id`, `invalid_action`, `invalid_seq`, `invalid_device_id`, `invalid_asset`, `invalid_limit`, `invalid_preferences`, `invalid_device`, `too_many_devices`, `not_available_on_hosted`, or the box's own code).
+        message:
+          type: string
+    Status:
+      type: object
+      required: [box_reachable, audit, classes, pending_notices]
+      properties:
+        box_reachable:
+          type: boolean
+        audit:
+          nullable: true
+          type: object
+          required: [ok, length]
+          properties:
+            ok:
+              type: boolean
+            length:
+              type: integer
+        classes:
+          type: integer
+        pending_notices:
+          type: integer
+    SwitchPatch:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        egress:
+          type: boolean
+        capture:
+          type: boolean
+    Coverage:
+      type: object
+      required: [recorded, not_recorded, not_covered]
+      properties:
+        recorded:
+          type: array
+          items:
+            type: string
+        not_recorded:
+          type: array
+          items:
+            type: string
+        not_covered:
+          type: array
+          items:
+            type: string
+    Preferences:
+      type: object
+      required: [display_name, default_device, notify_new_class]
+      properties:
+        display_name:
+          type: string
+          maxLength: 64
+          description: No control characters.
+        default_device:
+          type: string
+          enum: [iphone, android, windows, mac, ""]
+        notify_new_class:
+          type: boolean
+    PreferencesPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name:
+          type: string
+          maxLength: 64
+        default_device:
+          type: string
+          enum: [iphone, android, windows, mac, ""]
+        notify_new_class:
+          type: boolean
+    NewDevice:
+      type: object
+      required: [name, kind]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        kind:
+          type: string
+          enum: [phone, tablet, computer, tv, other]
+    Device:
+      type: object
+      required: [id, name, kind, added_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [phone, tablet, computer, tv, other]
+        added_at:
+          type: string
+          format: date-time

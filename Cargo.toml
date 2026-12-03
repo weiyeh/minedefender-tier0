@@ -1,0 +1,60 @@
+# MineDefender Phase 1 workspace (BRIEF.md "Workspace layout").
+# Every crate pins its dependencies through [workspace.dependencies] so the
+# four services, the device software and the acceptance suite share one
+# resolved set (R84: one Rust workspace, one lockfile).
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+md-core = { path = "crates/md-core" }
+
+# HTTP services
+axum = "0.8.9"
+tokio = { version = "1.54.1", features = ["full"] }
+tower = "0.5.3"
+tower-http = { version = "0.7.1", features = ["trace"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+
+# Serialisation. serde_json deliberately WITHOUT `preserve_order`: canonical
+# JSON for signing relies on BTreeMap key ordering (BRIEF "Cryptography").
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+jsonschema = { version = "0.61.2", default-features = false }
+
+# Storage
+# `fallible_uint`: u64/usize columns (byte counters, sequence numbers).
+rusqlite = { version = "0.42.0", features = ["bundled", "fallible_uint"] }
+
+# Post-quantum cryptography (R27, REQ-SEC-04; A-6 stand-in pending Q88)
+ml-dsa = "0.1.2"
+ml-kem = "0.3.4"
+aes-gcm = "0.11.1"
+sha3 = "0.12.0"
+rand = "0.10.3"
+
+# Encodings / ids / time
+base64 = "0.23.1"
+hex = "0.4.3"
+uuid = { version = "1.29.2", features = ["v4", "serde"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
+ipnet = "2.12.2"
+
+# Errors / logging
+thiserror = "2.0.21"
+anyhow = "1.0.104"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+# Acceptance
+cucumber = "0.23.0"
+
+[profile.release]
+strip = true
+lto = "thin"

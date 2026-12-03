@@ -1,0 +1,11 @@
+target/
+tmp/
+.codegraph/
+*.db
+*.db-wal
+*.db-shm
+.env
+node_modules/
+/config/
+/plan/config/
+graphify-out/

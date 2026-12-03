@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minedefender.local/contracts/I10/schema/anchor_record.schema.json",
+  "title": "I10 anchor.record (data-schema; also the anchor.record mailbox-message)",
+  "description": "A PQ-signed audit-chain head (TOPOLOGY I10). R46: the head is anchored both to the customer's app and, pseudonymously, to the Layer-1 sink; cadence is by growth with a bounded interval; when the sink is unreachable the record is anchored locally. R27: head_signature is ML-DSA-65 over the canonical JSON {\"chain_length\", \"head_hash\", \"pseudonym\", \"signed_at\"}. The sink refuses a record whose chain_length is below the last stored for the pseudonym. Closed schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["pseudonym", "chain_length", "head_hash", "signed_at", "head_signature"],
+  "properties": {
+    "pseudonym": {
+      "description": "The box's 32-byte pseudonym, lowercase hex.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "chain_length": {
+      "description": "Number of events in the chain (the seq of the head event); 0 with the genesis hash for an empty chain.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "head_hash": {
+      "description": "SHA3-256 hex of the head event (64 zeros for an empty chain).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "signed_at": {
+      "description": "RFC 3339 UTC time the head was signed.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+    },
+    "head_signature": {
+      "description": "ML-DSA-65 signature by the box's signing key over the canonical JSON of {chain_length, head_hash, pseudonym, signed_at} (R27, R46).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alg", "key_id", "sig"],
+      "properties": {
+        "alg": { "type": "string", "const": "ML-DSA-65" },
+        "key_id": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "sig": { "type": "string", "pattern": "^[A-Za-z0-9+/]+={0,2}$" }
+      }
+    }
+  }
+}

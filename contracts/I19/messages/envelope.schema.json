@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minedefender.local/contracts/I19/messages/envelope.schema.json",
+  "title": "I19 mailbox-message envelope (envelope_version 1)",
+  "description": "The envelope every message carried over the I19 mailbox exchange uses (TOPOLOGY I19, kind mailbox-message). R67: box and Layer-1 exchange messages only through keyed mailboxes. R27 / REQ-SEC-04: the payload is sealed with ML-KEM-768 + AES-256-GCM and the envelope is signed with ML-DSA-65 (Phase 1 stand-in, A-6, pending Q88); no classical-only scheme. The signature covers the canonical JSON (sorted keys, no whitespace, UTF-8) of the envelope without the `signature` member. The serialised envelope is bounded at 262144 bytes (the mailbox refuses larger with 413). `idempotency_key` makes a drop replay-safe: a repeated key returns the original receipt. R105: the mailbox_id never leaves Layer-1. Closed schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "envelope_version",
+    "mailbox_id",
+    "message_type",
+    "idempotency_key",
+    "sent_at",
+    "sender",
+    "sealed_payload",
+    "signature"
+  ],
+  "properties": {
+    "envelope_version": {
+      "description": "Envelope format version; only 1 exists.",
+      "type": "integer",
+      "const": 1
+    },
+    "mailbox_id": {
+      "description": "The keyed mailbox this envelope was dropped into or picked up from: `mbx_` followed by a lowercase UUID v4 (R67, R105).",
+      "type": "string",
+      "pattern": "^mbx_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "message_type": {
+      "description": "Which per-type schema the sealed plaintext conforms to: I15 consent.update, I10 anchor.record, I14 agent.message and service.reply, I8 telemetry.feed.",
+      "type": "string",
+      "enum": ["consent.update", "anchor.record", "agent.message", "telemetry.feed", "service.reply"]
+    },
+    "idempotency_key": {
+      "description": "Lowercase UUID v4, fresh per logical message; a replay with the same key is acknowledged with the original receipt and not stored twice.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "sent_at": {
+      "description": "RFC 3339 UTC timestamp set by the sender.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+    },
+    "sender": {
+      "description": "Which side signed the envelope: the box (verified with the mailbox's registered box key) or layer1 (verified with the deployment's Layer-1 key).",
+      "type": "string",
+      "enum": ["box", "layer1"]
+    },
+    "sealed_payload": { "$ref": "#/$defs/sealed_payload" },
+    "signature": { "$ref": "#/$defs/signature" }
+  },
+  "$defs": {
+    "base64": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+    },
+    "sealed_payload": {
+      "description": "R27: ML-KEM-768 encapsulation to the recipient's KEM public key; the AES-256-GCM key is SHA3-256(shared_secret || \"md-seal-v1\"). The plaintext is the JSON of exactly one message type.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alg", "kem_ct", "nonce", "ct"],
+      "properties": {
+        "alg": { "type": "string", "const": "ML-KEM-768+AES-256-GCM" },
+        "kem_ct": { "$ref": "#/$defs/base64", "description": "ML-KEM-768 ciphertext (1088 bytes), base64." },
+        "nonce": { "$ref": "#/$defs/base64", "description": "AES-GCM 96-bit nonce, base64." },
+        "ct": { "$ref": "#/$defs/base64", "description": "AES-256-GCM ciphertext with the 16-byte tag appended, base64." }
+      }
+    },
+    "signature": {
+      "description": "R27: ML-DSA-65 (FIPS 204) signature over the canonical JSON of the enclosing object without this member.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alg", "key_id", "sig"],
+      "properties": {
+        "alg": { "type": "string", "const": "ML-DSA-65" },
+        "key_id": {
+          "description": "Lowercase hex SHA3-256 of the encoded verifying key.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sig": { "$ref": "#/$defs/base64", "description": "The ML-DSA-65 signature bytes, base64." }
+      }
+    }
+  }
+}

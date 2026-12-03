@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minedefender.local/contracts/I11/bundle/migration_bundle.schema.json",
+  "title": "I11 migration bundle manifest, version 1 (bundle-format; the plaintext under the AES-256-GCM seal)",
+  "description": "The plaintext manifest of a Tier 0 -> Tier 1 migration bundle (R116, R6: everything a hosted container gathered moves to the customer's LocalDefender). It is never transported in clear: md-localdefender seals it with md_core::pq::seal_symmetric (AES-256-GCM, R27) under a fresh random 256-bit migration key shown once to the customer (R26 stand-in A-15); hosting never holds the key. `files` carries the box's data directory - identity.json (pseudonym and keys), mailbox_session.json (mailbox id and token; null when the box never registered), switchboard.json (classes, notices, consent_seq), and the three SQLite stores snapshotted with the SQLite backup API so WAL content is included. `pseudonym_hash` is SHA3-256 of the pseudonym, never the pseudonym itself (R24). `audit_head` is the head of the chain inside audit.db; the importing box verifies the chain and appends a `restore` entry linked to this head so the same chain continues (R81). Same layout as I16's backup bundle. Closed schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["bundle_version", "bundle_id", "created_at", "pseudonym_hash", "files", "audit_head"],
+  "properties": {
+    "bundle_version": {
+      "description": "Always 1 in Phase 1.",
+      "type": "integer",
+      "const": 1
+    },
+    "bundle_id": {
+      "description": "Lowercase UUID v4 of this export; the exporting box records it in `bundle.exported`, the importing box in `restore`.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "created_at": {
+      "description": "RFC 3339 UTC time of the export.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+    },
+    "pseudonym_hash": {
+      "description": "Lowercase hex SHA3-256 of the pseudonym's 64-hex text (never the pseudonym, R24).",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "files": {
+      "description": "The data directory, each file base64 (standard alphabet, padded).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identity.json", "mailbox_session.json", "switchboard.json", "orecart.db", "audit.db", "outbox.db"],
+      "properties": {
+        "identity.json": {
+          "description": "md_core::identity::BoxIdentity (pseudonym_hex, sig, kem, created_at).",
+          "$ref": "#/$defs/base64"
+        },
+        "mailbox_session.json": {
+          "description": "md_localdefender::session::MailboxSession, or null when the box never registered (A-4).",
+          "oneOf": [{ "$ref": "#/$defs/base64" }, { "type": "null" }]
+        },
+        "switchboard.json": {
+          "description": "md_localdefender::state::SwitchboardFile (consent_seq, classes, notices).",
+          "$ref": "#/$defs/base64"
+        },
+        "orecart.db": {
+          "description": "C01 OreCart SQLite snapshot (I1).",
+          "$ref": "#/$defs/base64"
+        },
+        "audit.db": {
+          "description": "C02 audit chain SQLite snapshot (I10); verified on import.",
+          "$ref": "#/$defs/base64"
+        },
+        "outbox.db": {
+          "description": "I15 retry-queue SQLite snapshot.",
+          "$ref": "#/$defs/base64"
+        }
+      }
+    },
+    "audit_head": {
+      "description": "Head of the chain inside audit.db at export time (its last event is this export's `bundle.exported`).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["chain_length", "head_hash"],
+      "properties": {
+        "chain_length": {
+          "description": "Number of events in the exported chain.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "head_hash": {
+          "description": "Hash of the last event, or 64 zeros for an empty chain.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "base64": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+    }
+  }
+}

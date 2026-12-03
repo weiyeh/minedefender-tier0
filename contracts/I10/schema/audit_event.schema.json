@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minedefender.local/contracts/I10/schema/audit_event.schema.json",
+  "title": "I10 audit event (data-schema, C02 audit chain)",
+  "description": "One row of the box's append-only audit chain (C02; TOPOLOGY I10). R46: the chain head is anchored; R10: revocation and every switch change leave a record. hash = SHA3-256(prev_hash_hex || canonical_json(event without `hash`)); the genesis prev_hash is 64 zeros. The event registry is a closed enum. Build increment 2 (R116, I11): `bundle.exported` records a migration-bundle export (R6); `restore` is the entry a fresh box appends after importing the bundle so the same chain continues (R81). Rows are never updated or deleted. Closed schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["seq", "ts", "event_type", "payload", "prev_hash", "hash"],
+  "properties": {
+    "seq": {
+      "description": "1-based position in the chain.",
+      "type": "integer",
+      "minimum": 1
+    },
+    "ts": {
+      "description": "RFC 3339 UTC time the event was appended.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+    },
+    "event_type": {
+      "description": "Closed event registry (R40 recent-activity panel, R41 notice/undo, R8 egress refusal, R46 anchoring, R67 token rotation, R5 purge, R81 restore, R116/I11 bundle export).",
+      "type": "string",
+      "enum": [
+        "switch.changed",
+        "notice.raised",
+        "egress.refused",
+        "consent.sent",
+        "anchor.local",
+        "anchor.sent",
+        "telemetry.sent",
+        "token.rotated",
+        "undo",
+        "hosting.purge",
+        "restore",
+        "bundle.exported"
+      ]
+    },
+    "payload": {
+      "description": "Event-specific JSON object; never a destination path, header or body (R4, R21).",
+      "type": "object"
+    },
+    "prev_hash": {
+      "description": "Hash of the previous event, or 64 zeros for the first.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "hash": {
+      "description": "SHA3-256 hex of prev_hash_hex concatenated with the canonical JSON of this event without `hash`.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

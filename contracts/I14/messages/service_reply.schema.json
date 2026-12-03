@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minedefender.local/contracts/I14/messages/service_reply.schema.json",
+  "title": "I14 service.reply (mailbox-message, layer1 to box)",
+  "description": "A reply routed back to the box through the Anonymous Message Service (TOPOLOGY I14). R106: the messaging framework routes by the per-transaction lookup table; R24 / R105: the reply carries only the transaction_id, never a customer_id or mailbox_id. The body is any JSON whose canonical serialisation is at most 65536 bytes (checked by md-core's validate). Closed schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["transaction_id", "body"],
+  "properties": {
+    "transaction_id": {
+      "description": "The transaction_id Layer-1 assigned to the originating agent.message.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "body": {
+      "description": "Any JSON, canonical size at most 64 KiB."
+    }
+  }
+}

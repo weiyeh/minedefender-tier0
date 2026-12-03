@@ -1,0 +1,36 @@
+[package]
+name = "md-localdefender"
+description = "MineDefender Phase 1: Tier 0 device software"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "md-localdefender"
+path = "src/main.rs"
+
+[dependencies]
+md-core = { path = "../md-core" }
+axum = { workspace = true }
+tokio = { workspace = true }
+tower = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# `backup`: the SQLite online-backup API used by `POST /v1/account/export`
+# to snapshot the stores with their WAL content (I11; R116). The feature
+# pulls in no further crate, so the lockfile is unchanged.
+rusqlite = { workspace = true, features = ["backup"] }
+uuid = { workspace = true }
+chrono = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+ipnet = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }

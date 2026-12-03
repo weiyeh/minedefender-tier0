@@ -1,0 +1,44 @@
+[package]
+name = "md-acceptance"
+description = "MineDefender Phase 1: cucumber-rs acceptance runner + step definitions over $S/features (R29, R30, R84)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[test]]
+name = "acceptance"
+path = "tests/acceptance.rs"
+harness = false
+
+[dependencies]
+md-core = { path = "../md-core" }
+md-mailbox = { path = "../md-mailbox" }
+md-layer1 = { path = "../md-layer1" }
+md-localdefender = { path = "../md-localdefender" }
+md-inference-sim = { path = "../md-inference-sim" }
+axum = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+cucumber = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+# Direct reads of the in-memory mailbox store and of the box's orecart.db
+# (table columns); already in the lockfile through the service crates.
+rusqlite = { workspace = true }
+# Increment 2 (R116): the portal, the payments simulator and the hosting
+# controller run in-process too (workspace members already in the lockfile;
+# no new external crate).
+md-portal = { path = "../md-portal" }
+md-payments-sim = { path = "../md-payments-sim" }
+md-hosting = { path = "../md-hosting" }

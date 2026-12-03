@@ -1,0 +1,42 @@
+{
+  "lessons_version": 1,
+  "note": "Static Privacy Education lessons shipped in the Tier 0 image (R21, R5). Every lesson carries counsel_review: pending until counsel has vetted the wording (R5 ARB note, R62). Served unchanged by GET /v1/education/lessons.",
+  "lessons": [
+    {
+      "id": 1,
+      "title": "Where your data sits decides who can ask for it",
+      "body": "Data that a company holds on its servers can be obtained from that company: the operator of the server can be asked, subpoenaed or ordered to hand it over, and you may never be told. Data that is held on a device inside your home is different: in the United States, searching a home generally requires a warrant issued by a court on probable cause. That is the distinction between Tier 0, where MineDefender's host holds your connection metadata for you, and Tier 1, where a box you own in your home holds it. Tier 0 exists to show you what the metadata reveals; Tier 1 exists so that the copy lives where a warrant is generally needed. When you move from Tier 0 to Tier 1 the hosted copy is purged and the purge is itself an audited event, because the distinction only holds once no server-side copy remains. This lesson states a general rule, not legal advice: there are exceptions, including exigent circumstances, consent given by an occupant, and searches at the border, and the rule differs outside the United States.",
+      "rulings": ["R5", "R1", "R2"],
+      "counsel_review": "pending",
+      "counsel_review_note": "Counsel must vet this wording before it is shown to a customer: the warrant rule, its exceptions (exigent circumstances, consent, border searches, third-party doctrine as applied to metadata), non-US regimes, and the claim that the hosted copy is purged on migration (hosting.purge audit event)."
+    },
+    {
+      "id": 2,
+      "title": "What connection metadata reveals",
+      "body": "Even without reading a single byte inside your traffic, the connection itself tells a story: which host you connected to, on which port, when the connection started and ended, and how many bytes went each way. From that alone one can tell which services you use, at what hours you are awake, when you are away from home, which devices in your house phone home and how often, and whether a stream was a short clip or a two-hour film. The Tier 0 proxy records exactly these fields and nothing more, so the tracker view you see is built from the same material a network observer would have.",
+      "rulings": ["R21", "R4"],
+      "counsel_review": "pending"
+    },
+    {
+      "id": 3,
+      "title": "What a tracker reconstructs from timing and destinations",
+      "body": "A tracker does not need your name to profile you. It takes the destinations you reach and the times you reach them, groups them by device, and reconstructs a routine: morning news on one site, a video service most evenings, a shopping site on paydays, a health site last Tuesday night. Repeated destinations become interests; the hour-of-day pattern becomes a schedule; a new destination becomes a life event. Ad networks join these routines across sites through shared tracking hosts, so the same profile follows you from one page to the next. The tracker view on this box shows, per class of connection, the destinations, counts, byte volumes and hours of day, so you can see the routine a tracker would have inferred.",
+      "rulings": ["R21", "R5"],
+      "counsel_review": "pending"
+    },
+    {
+      "id": 4,
+      "title": "Why this proxy never opens your encrypted traffic",
+      "body": "A proxy could, in principle, install its own certificate on your devices and decrypt every HTTPS connection to see the pages, searches and messages inside. MineDefender does not do this at Tier 0 and does not do it by default at any tier. Decrypting your traffic would turn a privacy tool into the most complete tracker of all, would make its operator a target, and would place your content on a server that can be asked for it. So the proxy forwards encrypted tunnels byte for byte and records only the destination host, port, timing and byte counts. If a later tier ever offers to look inside a specific class of traffic, it is a separate opt-in per class, never the default.",
+      "rulings": ["R4", "R22", "R48"],
+      "counsel_review": "pending"
+    },
+    {
+      "id": 5,
+      "title": "What Tier 0 does not do",
+      "body": "Tier 0 collects connection metadata and teaches you what it reveals. It does not sell anything: the refine-and-sell switch is fixed off for every class and cannot be turned on. It does not refine your metadata into any product, does not build a profile for anyone else, does not join your data with other customers' data, and does not hold your name, address or payment details alongside your metadata. Nothing is recorded for a class until you turn capture on, and no connection leaves until you turn egress on. The first opportunity to monetise your own data footprint comes with Tier 1, on a box you own, if you choose it.",
+      "rulings": ["R1", "R7", "R8", "R41", "R48"],
+      "counsel_review": "pending"
+    }
+  ]
+}

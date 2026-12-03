@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://minedefender.local/contracts/I14/messages/agent_message.schema.json",
+  "title": "I14 agent.message (mailbox-message, box side)",
+  "description": "An agent-to-service message entering the Anonymous Message Service (TOPOLOGY I14). R24: Layer-1 holds the transaction-id-to-box mapping and Layer-2 never sees it; R105: Layer-1 assigns a transaction_id and a fresh customer_id per transaction, and the mailbox_id stays in Layer-1's lookup table. The body is any JSON whose canonical serialisation is at most 65536 bytes (64 KiB); that bound is checked by md-core's validate, not expressible in JSON Schema. Closed schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["pseudonym", "product_ref", "body"],
+  "properties": {
+    "pseudonym": {
+      "description": "The box's 32-byte pseudonym, lowercase hex.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "product_ref": {
+      "description": "Which Layer-2 product or service the message addresses.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "body": {
+      "description": "Any JSON, canonical size at most 64 KiB."
+    }
+  }
+}

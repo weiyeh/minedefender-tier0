@@ -1,0 +1,705 @@
+openapi: 3.1.0
+info:
+  title: MineDefender I19 mailbox exchange
+  version: 0.1.0
+  summary: Keyed mailboxes carrying signed, sealed envelopes between a LocalDefender box and Layer-1.
+  description: |
+    TOPOLOGY I19 (`openapi` + `mailbox-message` kinds), implemented by `md-mailbox` (port 8100).
+
+    Rulings: R67 — box and Layer-1 exchange messages only through keyed mailboxes whose bearer
+    tokens rotate; an expired, unknown or rotated-out token is refused with 401. R27 / REQ-SEC-04 —
+    every envelope is signed with ML-DSA-65 and verified against the registered key of its sender
+    before it is stored (401 otherwise); payloads are sealed with ML-KEM-768 + AES-256-GCM and the
+    mailbox never opens them (Phase 1 stand-in A-6 pending Q88). R105 — the mailbox_id is shared
+    only between the box, the mailbox and Layer-1. R68 / Q105 (assumption A-4) — one-time setup
+    codes from `MD_SETUP_CODES` stand in for factory-pressed keys and the setup protocol; the
+    Layer-1 keypair is generated at first start into `$MD_DATA_DIR/layer1_keys.json` on a volume
+    shared with `md-layer1`. R69 — WAN exposure is a deployment concern, not checked here.
+
+    Re-authentication: a box whose token has expired (or was lost) recovers without a shared
+    secret through `POST /v1/mailboxes/{mailbox_id}/reauth`: it signs the canonical JSON
+    `{ "mailbox_id", "nonce", "purpose": "reauth", "signed_at" }` with the ML-DSA-65 key it
+    registered at setup; the mailbox checks `signed_at` within ±120 s, refuses a `(mailbox_id,
+    nonce)` seen before, verifies the signature, supersedes every live token and issues a new one
+    (R67, R68).
+
+    Idempotency: a drop whose `(mailbox_id, idempotency_key)` was seen before is answered 200
+    with the original receipt and stores nothing. Size bound: the serialised envelope is at most
+    262144 bytes (413 otherwise). Every schema is closed (`additionalProperties: false`).
+    Errors are `{ "error": <stable code>, "message": <text> }` and never echo a token, key or envelope.
+
+    Setup-code allocation (build increment 2, R116): the hosting controller draws one one-time
+    setup code per activated customer container through `POST /v1/admin/setup-codes`
+    (`adminToken` = `MD_ADMIN_TOKEN`; an empty variable closes the route) and hands it to the
+    container as `MD_SETUP_CODE`. The code is consumed exactly once by `POST /v1/mailboxes/setup`.
+
+servers:
+  - url: http://mailbox:8100
+    description: compose network (dev)
+  - url: http://localhost:8100
+
+tags:
+  - name: setup
+  - name: box
+    description: Operations authenticated with a per-mailbox boxToken (R67).
+  - name: layer1
+    description: Operations authenticated with the deployment's layer1Token.
+  - name: admin
+    description: Operations authenticated with the hosting controller's adminToken (R116).
+  - name: ops
+
+security: []
+
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      tags: [ops]
+      summary: Liveness.
+      security: []
+      responses:
+        "200":
+          description: Service is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /v1/mailboxes/setup:
+    post:
+      operationId: setupMailbox
+      tags: [setup]
+      summary: Register a box with a one-time setup code (A-4; R68, Q105).
+      description: |
+        The code is consumed exactly once (R67 one-shot setup). The box registers its ML-DSA-65
+        verifying key and ML-KEM-768 public key; the mailbox mints the first token and returns
+        Layer-1's public keys so the box can verify replies and seal to Layer-1 (R27).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetupRequest"
+      responses:
+        "201":
+          description: Mailbox created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SetupResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          description: The setup code is not usable (unknown or already consumed).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/tokens/rotate:
+    post:
+      operationId: rotateToken
+      tags: [box]
+      summary: Rotate the box's token (R67 "rotated").
+      description: |
+        Returns a new token for the mailbox the presented token is bound to. The previous token
+        stays valid for `MD_TOKEN_GRACE_SECS` (default 60 s), then is refused with 401. The
+        `token.rotated` audit event is recorded by the box, not by the mailbox.
+      security:
+        - boxToken: []
+      responses:
+        "200":
+          description: Rotated.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RotateResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/mailboxes/{mailbox_id}/reauth:
+    post:
+      operationId: reauthMailbox
+      tags: [box]
+      summary: Recover a fresh token by proving the registered box key (R67, R68).
+      description: |
+        No bearer: the proof is the signature. The body carries `signed_at` (RFC 3339, within
+        ±120 s of the mailbox's clock), a `nonce` (base64 of 16 random bytes, accepted once per
+        mailbox) and an ML-DSA-65 `signature` over the canonical JSON
+        `{ "mailbox_id", "nonce", "purpose": "reauth", "signed_at" }` made with the key registered
+        at setup (R27). On success every live token of the mailbox is superseded (the grace period
+        applies as for a rotation) and a new token is returned. A stale `signed_at`, a replayed
+        nonce, an unknown mailbox or a signature that does not verify all answer 401
+        `reauth_refused`.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/MailboxId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReauthRequest"
+      responses:
+        "200":
+          description: Re-authenticated; a fresh token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RotateResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          description: Re-authentication refused (stale, replayed, unknown mailbox or bad signature).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/mailboxes/{mailbox_id}/drop:
+    post:
+      operationId: boxDrop
+      tags: [box]
+      summary: Drop a box-signed envelope for Layer-1.
+      description: |
+        Checks, in order: token valid (401, R67) and bound to this mailbox (403); serialised size
+        at most 262144 bytes (413); envelope schema (400); `mailbox_id` equals the path (400);
+        `sender` is `box` and the message type is a box-sent type (400); ML-DSA-65 signature
+        verifies with the registered box key (401, R27); `idempotency_key` seen before (200 with
+        the original receipt, nothing stored); else stored (202).
+      security:
+        - boxToken: []
+      parameters:
+        - $ref: "#/components/parameters/MailboxId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Envelope"
+      responses:
+        "202":
+          description: Stored for Layer-1 pickup.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DropResponse"
+        "200":
+          description: Replay of a known idempotency_key; the original receipt.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DropResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+
+  /v1/mailboxes/{mailbox_id}/pickup:
+    get:
+      operationId: boxPickup
+      tags: [box]
+      summary: Messages addressed to the box (sender layer1) not yet acked.
+      security:
+        - boxToken: []
+      parameters:
+        - $ref: "#/components/parameters/MailboxId"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Oldest first; each with the receipt to ack.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PickupResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/mailboxes/{mailbox_id}/ack:
+    post:
+      operationId: boxAck
+      tags: [box]
+      summary: Ack messages the box has picked up.
+      security:
+        - boxToken: []
+      parameters:
+        - $ref: "#/components/parameters/MailboxId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AckRequest"
+      responses:
+        "200":
+          description: Acked (receipts of other mailboxes, unknown or already acked are ignored).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AckResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /v1/layer1/pickup:
+    get:
+      operationId: layer1Pickup
+      tags: [layer1]
+      summary: Box-sent messages not yet acked by Layer-1, across all mailboxes.
+      security:
+        - layer1Token: []
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Oldest first; each with the receipt to ack.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PickupResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/layer1/ack:
+    post:
+      operationId: layer1Ack
+      tags: [layer1]
+      summary: Ack box-sent messages after durable store in Layer-1.
+      security:
+        - layer1Token: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AckRequest"
+      responses:
+        "200":
+          description: Acked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AckResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/layer1/drop/{mailbox_id}:
+    post:
+      operationId: layer1Drop
+      tags: [layer1]
+      summary: Drop a Layer-1-signed envelope (sender layer1) into a box's mailbox.
+      description: |
+        Same pipeline as the box drop, verified with Layer-1's own ML-DSA-65 key (R27): 413 size,
+        400 schema / path mismatch / wrong sender, 401 signature, 200 replay, 202 stored.
+        Unknown mailbox: 404.
+      security:
+        - layer1Token: []
+      parameters:
+        - $ref: "#/components/parameters/MailboxId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Envelope"
+      responses:
+        "202":
+          description: Stored for box pickup.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DropResponse"
+        "200":
+          description: Replay of a known idempotency_key; the original receipt.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DropResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+
+  /v1/layer1/mailboxes/{mailbox_id}/keys:
+    get:
+      operationId: layer1MailboxKeys
+      tags: [layer1]
+      summary: The box's registered public keys, to verify its signatures and seal replies (R27).
+      security:
+        - layer1Token: []
+      parameters:
+        - $ref: "#/components/parameters/MailboxId"
+      responses:
+        "200":
+          description: The keys registered at setup.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KeysResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/admin/setup-codes:
+    post:
+      operationId: adminAllocateSetupCode
+      tags: [admin]
+      summary: Allocate a fresh one-time setup code (R116; A-4).
+      description: |
+        Inserts a new code (16 random bytes, base64url without padding) into `setup_codes` and
+        returns it once. `POST /v1/mailboxes/setup` consumes it exactly once; a second use answers
+        409 there. The hosting controller calls this when it provisions a customer's container and
+        passes the code to the container as `MD_SETUP_CODE`. No request body.
+      security:
+        - adminToken: []
+      responses:
+        "201":
+          description: A fresh setup code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SetupCodeResponse"
+        "401":
+          description: Missing or wrong admin token, or `MD_ADMIN_TOKEN` is empty (the route is closed).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+components:
+  securitySchemes:
+    adminToken:
+      type: http
+      scheme: bearer
+      description: |
+        The hosting controller's token (`MD_ADMIN_TOKEN`, R116). Compared in constant time; an
+        empty configured value refuses every call with 401.
+    boxToken:
+      type: http
+      scheme: bearer
+      description: |
+        Per-mailbox bearer token issued at setup and by rotation (R67): 32 random bytes, base64url.
+        The mailbox stores only its SHA3-256. Expired, unknown or rotated-out (past grace) → 401;
+        valid but bound to another mailbox → 403.
+    layer1Token:
+      type: http
+      scheme: bearer
+      description: The deployment's Layer-1 service token (`MD_LAYER1_TOKEN`).
+
+  parameters:
+    MailboxId:
+      name: mailbox_id
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/MailboxId"
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size, default 100, at most 1000.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 100
+
+  responses:
+    BadRequest:
+      description: The body does not satisfy the contract (schema, path mismatch, wrong sender, bad key encoding).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing, unknown, expired or rotated-out token (R67), or a signature that does not verify (R27).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: A valid box token bound to another mailbox (R67).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: The mailbox is not registered.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooLarge:
+      description: The serialised envelope exceeds 262144 bytes.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    MailboxId:
+      type: string
+      description: "`mbx_` followed by a lowercase UUID v4 (R67, R105)."
+      pattern: "^mbx_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+    Base64:
+      type: string
+      pattern: "^[A-Za-z0-9+/]+={0,2}$"
+
+    Rfc3339:
+      type: string
+      description: RFC 3339 UTC timestamp.
+      pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"
+
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status, service, version]
+      properties:
+        status:
+          type: string
+          const: ok
+        service:
+          type: string
+          const: md-mailbox
+        version:
+          type: string
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          description: Stable snake_case code.
+          enum:
+            - missing_token
+            - malformed_token
+            - unknown_token
+            - expired_token
+            - wrong_mailbox
+            - not_found
+            - setup_code_unusable
+            - invalid_body
+            - invalid_key
+            - invalid_envelope
+            - mailbox_mismatch
+            - wrong_sender
+            - bad_signature
+            - reauth_refused
+            - envelope_too_large
+            - internal
+        message:
+          type: string
+
+    SetupRequest:
+      type: object
+      additionalProperties: false
+      required: [setup_code, box_sig_pubkey, box_kem_pubkey]
+      properties:
+        setup_code:
+          type: string
+          minLength: 1
+          description: One-time code from `MD_SETUP_CODES` (A-4).
+        box_sig_pubkey:
+          $ref: "#/components/schemas/Base64"
+          description: ML-DSA-65 verifying key (1952 bytes), base64.
+        box_kem_pubkey:
+          $ref: "#/components/schemas/Base64"
+          description: ML-KEM-768 encapsulation key (1184 bytes), base64.
+
+    SetupResponse:
+      type: object
+      additionalProperties: false
+      required: [mailbox_id, token, token_expires_at, layer1_sig_pubkey, layer1_kem_pubkey]
+      properties:
+        mailbox_id:
+          $ref: "#/components/schemas/MailboxId"
+        token:
+          type: string
+          description: The first boxToken; shown once.
+        token_expires_at:
+          $ref: "#/components/schemas/Rfc3339"
+        layer1_sig_pubkey:
+          $ref: "#/components/schemas/Base64"
+        layer1_kem_pubkey:
+          $ref: "#/components/schemas/Base64"
+
+    SetupCodeResponse:
+      type: object
+      additionalProperties: false
+      required: [setup_code]
+      properties:
+        setup_code:
+          type: string
+          description: A fresh one-time code (16 random bytes, base64url without padding); shown once.
+          pattern: "^[A-Za-z0-9_-]{22}$"
+
+    RotateResponse:
+      type: object
+      additionalProperties: false
+      required: [token, token_expires_at]
+      properties:
+        token:
+          type: string
+        token_expires_at:
+          $ref: "#/components/schemas/Rfc3339"
+
+    ReauthRequest:
+      type: object
+      description: "R67 / R68: a box proves its registered ML-DSA-65 key over a fresh nonce to recover a token."
+      additionalProperties: false
+      required: [signed_at, nonce, signature]
+      properties:
+        signed_at:
+          $ref: "#/components/schemas/Rfc3339"
+          description: Must be within ±120 s of the mailbox's clock.
+        nonce:
+          $ref: "#/components/schemas/Base64"
+          description: Base64 of 16 random bytes; a (mailbox_id, nonce) pair is accepted once.
+        signature:
+          $ref: "#/components/schemas/SignatureBlock"
+          description: "Over the canonical JSON { mailbox_id, nonce, purpose: \"reauth\", signed_at }."
+
+    DropResponse:
+      type: object
+      additionalProperties: false
+      required: [receipt_id]
+      properties:
+        receipt_id:
+          type: string
+          description: UUID v4; the receiving side acks with it.
+
+    PickedMessage:
+      type: object
+      additionalProperties: false
+      required: [receipt_id, envelope]
+      properties:
+        receipt_id:
+          type: string
+        envelope:
+          $ref: "#/components/schemas/Envelope"
+
+    PickupResponse:
+      type: object
+      additionalProperties: false
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/PickedMessage"
+
+    AckRequest:
+      type: object
+      additionalProperties: false
+      required: [receipt_ids]
+      properties:
+        receipt_ids:
+          type: array
+          items:
+            type: string
+
+    AckResponse:
+      type: object
+      additionalProperties: false
+      required: [acked]
+      properties:
+        acked:
+          type: integer
+          minimum: 0
+
+    KeysResponse:
+      type: object
+      additionalProperties: false
+      required: [box_sig_pubkey, box_kem_pubkey]
+      properties:
+        box_sig_pubkey:
+          $ref: "#/components/schemas/Base64"
+        box_kem_pubkey:
+          $ref: "#/components/schemas/Base64"
+
+    # Copy of contracts/I19/messages/envelope.schema.json (the normative file); keep in step.
+    SealedPayload:
+      type: object
+      description: "R27: ML-KEM-768 encapsulation to the recipient's KEM public key; AES-256-GCM over the JSON of exactly one message type."
+      additionalProperties: false
+      required: [alg, kem_ct, nonce, ct]
+      properties:
+        alg:
+          type: string
+          const: ML-KEM-768+AES-256-GCM
+        kem_ct:
+          $ref: "#/components/schemas/Base64"
+          description: ML-KEM-768 ciphertext (1088 bytes), base64.
+        nonce:
+          $ref: "#/components/schemas/Base64"
+          description: AES-GCM 96-bit nonce, base64.
+        ct:
+          $ref: "#/components/schemas/Base64"
+          description: AES-256-GCM ciphertext with the 16-byte tag appended, base64.
+
+    SignatureBlock:
+      type: object
+      description: "R27: ML-DSA-65 (FIPS 204) signature over the canonical JSON of the enclosing object without this member."
+      additionalProperties: false
+      required: [alg, key_id, sig]
+      properties:
+        alg:
+          type: string
+          const: ML-DSA-65
+        key_id:
+          type: string
+          description: Lowercase hex SHA3-256 of the encoded verifying key.
+          pattern: "^[0-9a-f]{64}$"
+        sig:
+          $ref: "#/components/schemas/Base64"
+          description: The ML-DSA-65 signature bytes, base64.
+
+    Envelope:
+      type: object
+      description: "I19 mailbox-message envelope, envelope_version 1 (contracts/I19/messages/envelope.schema.json). Signature covers the canonical JSON without `signature`; serialised size at most 262144 bytes."
+      additionalProperties: false
+      required: [envelope_version, mailbox_id, message_type, idempotency_key, sent_at, sender, sealed_payload, signature]
+      properties:
+        envelope_version:
+          type: integer
+          const: 1
+        mailbox_id:
+          $ref: "#/components/schemas/MailboxId"
+        message_type:
+          type: string
+          description: "Which per-type schema the sealed plaintext conforms to: I15 consent.update, I10 anchor.record, I14 agent.message and service.reply, I8 telemetry.feed."
+          enum: [consent.update, anchor.record, agent.message, telemetry.feed, service.reply]
+        idempotency_key:
+          type: string
+          description: Lowercase UUID v4, fresh per logical message; a replay returns the original receipt.
+          pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        sent_at:
+          $ref: "#/components/schemas/Rfc3339"
+        sender:
+          type: string
+          description: "Who signed: box (verified with the registered box key) or layer1 (verified with the deployment's Layer-1 key)."
+          enum: [box, layer1]
+        sealed_payload:
+          $ref: "#/components/schemas/SealedPayload"
+        signature:
+          $ref: "#/components/schemas/SignatureBlock"

@@ -1,0 +1,344 @@
+openapi: 3.1.0
+info:
+  title: MineDefender payments SIMULATOR (Stripe-Checkout-shaped processor)
+  version: 0.1.0
+  summary: A simulated card processor for the Phase 1 portal — no money moves, no card data exists.
+  description: |
+    Implemented by `md-payments-sim` (port 8103). Not an I-number: the ARB numbers interfaces;
+    this is the hosting layer's internal processor stand-in.
+
+    Rulings and stand-ins: R116 (sign-up, payment and activation of a subscription); A-11 —
+    payments go through a processor adapter (`md-portal::adapters::Processor`) with a simulated,
+    Stripe-Checkout-shaped processor, R36 card first, no real keys here; A-12 / Q118 — amounts are
+    placeholders, the simulator shows whatever the portal asks for; R27 — the webhook is signed
+    with HMAC-SHA3-256 (a 256-bit symmetric construction).
+
+    Shape: the portal creates a checkout session (bearer `MD_API_KEY`) and sends the browser to
+    its `url`; the hosted page (`GET /checkout/{id}`) is clearly titled "MineDefender payments
+    SIMULATOR — no money moves" and offers "Pay (simulated)" and "Cancel"; paying marks the
+    session `paid`, delivers `checkout.session.completed` to `MD_PORTAL_WEBHOOK_URL` with
+    `X-MD-Signature: <hex HMAC-SHA3-256(MD_PAYMENTS_WEBHOOK_SECRET, raw body)>` (one attempt plus
+    three retries with exponential backoff, awaited before the redirect), then answers
+    `303 <success_url>?session_id=<id>`. The portal's return path retrieves the session
+    (bearer) and activates idempotently with the webhook.
+
+    HMAC-SHA3-256 is built by hand from SHA3-256: `H((k ⊕ opad) ‖ H((k ⊕ ipad) ‖ m))` with a
+    136-byte block; a key longer than the block is hashed first. Verification is constant-time.
+
+    Store: in memory (dev simulator). Errors are `{ "error": <stable code>, "message": <text> }`
+    and never echo the request. Hard rule 4: there is no card data anywhere.
+
+servers:
+  - url: http://payments-sim:8103
+    description: compose network (dev)
+  - url: http://localhost:8103
+    description: what the browser uses (`MD_PUBLIC_URL`)
+
+tags:
+  - name: api
+    description: Portal-facing operations, bearer `MD_API_KEY` (`apiKey` scheme).
+  - name: browser
+    description: The hosted checkout page and its two forms (no authentication; the session id is the capability).
+  - name: ops
+
+security: []
+
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      tags: [ops]
+      summary: Liveness.
+      responses:
+        "200":
+          description: Service is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /v1/checkout/sessions:
+    post:
+      operationId: createCheckoutSession
+      tags: [api]
+      summary: Create a checkout session.
+      security:
+        - apiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSessionRequest"
+      responses:
+        "201":
+          description: Session created; send the browser to `url`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedSession"
+        "400":
+          description: Not the closed request shape, bad currency, empty customer_ref or non-http(s) URLs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Missing or wrong bearer (an empty `MD_API_KEY` closes the API).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/checkout/sessions/{id}:
+    get:
+      operationId: getCheckoutSession
+      tags: [api]
+      summary: Retrieve a session's state.
+      security:
+        - apiKey: []
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: The session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Session"
+        "401":
+          description: Missing or wrong bearer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Unknown session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /checkout/{id}:
+    get:
+      operationId: checkoutPage
+      tags: [browser]
+      summary: The hosted checkout page ("MineDefender payments SIMULATOR — no money moves").
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: HTML with the amount, the plan, a "Pay (simulated)" form and a "Cancel" form (no forms once paid or cancelled).
+          content:
+            text/html:
+              schema:
+                type: string
+        "404":
+          description: Unknown session (HTML).
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /checkout/{id}/pay:
+    post:
+      operationId: paySession
+      tags: [browser]
+      summary: Simulated payment.
+      description: |
+        Marks the session `paid` with `payment_ref: pay_sim_<uuid>`, delivers the signed
+        `checkout.session.completed` webhook (awaited, with retries), then redirects. Paying an
+        already-paid session repeats the redirect without a second webhook.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "303":
+          description: "`Location: <success_url>?session_id=<id>` (`&` when success_url already has a query)."
+          headers:
+            Location:
+              schema:
+                type: string
+        "404":
+          description: Unknown session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The session was cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /checkout/{id}/cancel:
+    post:
+      operationId: cancelSession
+      tags: [browser]
+      summary: Cancel the session.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "303":
+          description: "`Location: <cancel_url>`; status `cancelled`; no webhook."
+          headers:
+            Location:
+              schema:
+                type: string
+        "404":
+          description: Unknown session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The session was already paid.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+webhooks:
+  checkoutSessionCompleted:
+    post:
+      operationId: checkoutSessionCompleted
+      summary: Delivered to `MD_PORTAL_WEBHOOK_URL` (the portal's `POST /webhooks/payments`) when a session is paid.
+      parameters:
+        - name: X-MD-Signature
+          in: header
+          required: true
+          description: Lowercase hex HMAC-SHA3-256 of the raw request body under `MD_PAYMENTS_WEBHOOK_SECRET`.
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{64}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebhookEvent"
+      responses:
+        "2xx":
+          description: Acknowledged; no retry. Any other answer or a transport error is retried (one attempt plus three retries).
+
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: The deployment's `MD_API_KEY` (a labelled dev value in compose). Compared in constant time.
+
+  parameters:
+    SessionId:
+      name: id
+      in: path
+      required: true
+      description: "`cs_sim_<uuid>`."
+      schema:
+        type: string
+        pattern: "^cs_sim_[0-9a-f-]{36}$"
+
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status, service, version]
+      properties:
+        status: { type: string, const: ok }
+        service: { type: string, const: md-payments-sim }
+        version: { type: string }
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum: [unauthorized, bad_request, not_found, conflict]
+        message:
+          type: string
+          description: Fixed wording; never echoes the request.
+
+    CreateSessionRequest:
+      type: object
+      additionalProperties: false
+      required: [amount_cents, currency, plan_code, customer_ref, success_url, cancel_url]
+      properties:
+        amount_cents:
+          type: integer
+          minimum: 0
+          description: Minor units. Placeholder amounts (Q118).
+        currency:
+          type: string
+          pattern: "^[A-Za-z]{3}$"
+          description: ISO 4217; stored upper-cased.
+        plan_code:
+          type: integer
+          minimum: 0
+          description: 0 Hosted, 1 LocalDefender, 2 LocalDefender Plus (the portal's plans table).
+        customer_ref:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: The portal's opaque customer reference (its user id). Shown on the page only as a reference.
+        success_url:
+          type: string
+          format: uri
+          description: http(s); `?session_id=<id>` is appended on payment.
+        cancel_url:
+          type: string
+          format: uri
+
+    CreatedSession:
+      type: object
+      additionalProperties: false
+      required: [id, url, status]
+      properties:
+        id: { type: string, pattern: "^cs_sim_" }
+        url:
+          type: string
+          format: uri
+          description: "`<MD_PUBLIC_URL>/checkout/<id>` — where the browser goes."
+        status: { type: string, const: open }
+
+    Session:
+      type: object
+      additionalProperties: false
+      required: [id, status, amount_cents, currency, plan_code, customer_ref, created_at, webhook_attempts, webhook_delivered]
+      properties:
+        id: { type: string, pattern: "^cs_sim_" }
+        status:
+          type: string
+          enum: [open, paid, cancelled]
+        payment_ref:
+          type: string
+          pattern: "^pay_sim_"
+          description: Present once paid.
+        amount_cents: { type: integer, minimum: 0 }
+        currency: { type: string, pattern: "^[A-Z]{3}$" }
+        plan_code: { type: integer, minimum: 0 }
+        customer_ref: { type: string }
+        created_at:
+          type: string
+          description: RFC 3339 UTC.
+        webhook_attempts:
+          type: integer
+          minimum: 0
+          description: Delivery attempts made for the webhook (0 until paid; observability only).
+        webhook_delivered:
+          type: boolean
+          description: Whether the portal acknowledged the webhook with a 2xx.
+
+    WebhookEvent:
+      type: object
+      additionalProperties: false
+      required: [type, session_id, payment_ref, amount_cents, currency, customer_ref, plan_code]
+      properties:
+        type: { type: string, const: checkout.session.completed }
+        session_id: { type: string, pattern: "^cs_sim_" }
+        payment_ref: { type: string, pattern: "^pay_sim_" }
+        amount_cents: { type: integer, minimum: 0 }
+        currency: { type: string, pattern: "^[A-Z]{3}$" }
+        customer_ref: { type: string }
+        plan_code: { type: integer, minimum: 0 }

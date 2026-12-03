@@ -1,0 +1,671 @@
+openapi: 3.1.0
+info:
+  title: MineDefender hosting-layer internal API
+  version: 0.1.0
+  summary: The hosting controller that creates one container per activated Tier 0 customer (TOPOLOGY §1 `hosting`).
+  description: |
+    Hosting-layer internal API; **not an I-number** — the ARB numbers interfaces. Implemented by
+    `md-hosting` (port 8104); its only caller is `md-portal`. The browser never reaches it.
+
+    Rulings: R116 — a customer's container exists only after the subscription is activated (the
+    portal calls `POST /v1/customers` from `/activate`); every customer's data lives in its own
+    container with its own volume; on upgrade the footprint is exported as an encrypted bundle and,
+    after the import into the LocalDefender is confirmed, the hosted copy is purged. R24 — this layer
+    holds the only account→container mapping (`hosting.db` `customers`) and never reads a container's
+    identity or data: the management passthrough relays bytes for an allowlist of exact, normalised
+    dashboard routes only (see `/v1/customers/{id}/mgmt/{path}`), so the box's `/v1/identity`,
+    `/v1/inbox` and `/v1/account/*` are never reached in any spelling; the export passes through
+    unread and unstored (A-15: the migration key is shown once to the customer and never kept here).
+    Every request body is capped at 64 KiB (413 beyond). R5 — the purge asks the box
+    for its own audited `hosting.purge` first and only then removes the container and the volume.
+    R85 / A-7 — the box's management API is LAN-only with a bearer token: the hosting container is
+    on the compose network and holds each container's token; the token is never returned. A-14 —
+    every hosted proxy is reachable from the internet, so each customer gets a host port from
+    `MD_PROXY_PORT_RANGE` (lowest free first, released on purge) and per-customer credentials
+    (`Proxy-Authorization: Basic`); the password is returned once on creation (and on
+    `GET …?reveal=true`, which the portal audits) — it is the owner's. A-4 — a one-time setup code
+    from the mailbox's admin side is pressed into the container as `MD_SETUP_CODE`. R115 / A-3 —
+    Docker (bollard over the unix socket) stands in for the LXC host; `MD_RUNTIME=fake` runs the
+    in-memory runtime for tests.
+
+    Errors are `{ "error": <stable code>, "message": <text> }`; the message never names a customer,
+    a container, a port or a token. Hard rule 4: no management token, setup code or proxy password in
+    a log or an error body.
+
+servers:
+  - url: http://hosting:8104
+    description: compose network (dev)
+  - url: http://localhost:8104
+
+tags:
+  - name: customers
+    description: Lifecycle of a hosted customer (provision, status, export, purge).
+  - name: mgmt
+    description: Passthrough to the customer container's management API.
+  - name: site
+    description: Relay to the customer's site container (`contracts/site/README.md`).
+  - name: ops
+
+security:
+  - hostingToken: []
+
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      tags: [ops]
+      summary: Liveness.
+      security: []
+      responses:
+        "200":
+          description: Service is up.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+
+  /v1/customers:
+    post:
+      operationId: provisionCustomer
+      tags: [customers]
+      summary: Create the customer's container (R116), idempotent on `customer_ref`.
+      description: |
+        Steps: a one-time setup code from the mailbox (`POST /v1/admin/setup-codes`, A-4); the lowest
+        free port of `MD_PROXY_PORT_RANGE`; a 32-byte management token and the proxy credentials
+        (username `md-<8 hex>`, password 24 bytes base64url); the row written as `provisioning`
+        (port and `customer_ref` reserved atomically); the container `md-customer-<id>` created and
+        started with env `MD_SETUP_CODE`, `MD_MAILBOX_URL`, `MD_INFERENCE_URL`, `MD_MGMT_TOKEN`,
+        `MD_PROXY_AUTH=user:pass`, `MD_EGRESS_DEFAULT=deny`, `MD_CATALOGUE_PATH`, `MD_LESSONS_PATH`,
+        `MD_MGMT_ALLOWED_CIDRS`, `MD_DATA_DIR=/data` and `MD_CONTAINER_ENV_EXTRA`, the volume
+        `md-customer-<id>-data` at `/data`, and `(proxy_port, 3128)` published.
+
+        With `MD_SITE_ENABLED=true` (default in the environment) a second container
+        `md-customer-<id>-site` is then created from `MD_SITE_IMAGE` with its own volume
+        `md-customer-<id>-site-data` at `/pb_data`, **no published port**, and env `MD_BOX_URL`,
+        `MD_MGMT_TOKEN`, `MD_SITE_TOKEN` (32 random bytes, base64url, per customer) and the same
+        proxy-neutralising variables as the box (`contracts/site/README.md` §2).
+
+        **Clean-up guarantee.** If any step after the row was written fails (box container, site
+        container, their volumes, the store), everything this call created is removed, the row is
+        deleted, the port and the `customer_ref` are free again, and the original error is
+        returned. A clean-up step that itself fails is logged (without secrets) and does not mask
+        the original error. (The setup code already allocated at the mailbox is not reclaimed.)
+
+        **Capacity.** With `MD_MAX_CUSTOMERS` set, a *new* customer is refused with 409
+        `at_capacity` once that many non-purged customers exist (nothing is created, no setup code
+        is allocated); an existing `customer_ref` is still answered with 200. At or above
+        `MD_WARN_CUSTOMERS` provisioning succeeds and logs a warning (also with both unset: max =
+        port-range size, warn = 80 % of it). **409 `at_capacity`** is returned exactly when
+        `MD_MAX_CUSTOMERS` is set and non-purged customers are at or above it. **503 `no_ports`** is
+        returned when no port of `MD_PROXY_PORT_RANGE` is free; with `MD_MAX_CUSTOMERS` unset it is the
+        only limit, and `GET /v1/capacity` then reports `full` while provisioning answers 503.
+
+        A second call with the same `customer_ref` returns the existing record with 200, password
+        included (it is the owner's). A purged reference is refused with 409 `customer_purged`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProvisionRequest"
+      responses:
+        "201":
+          description: Created; the proxy password is shown here (once, to the owner).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Customer"
+        "200":
+          description: The record already existed; returned unchanged, password included.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Customer"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          description: "`customer_purged` (the reference was purged) or `at_capacity` (a new customer while `MD_MAX_CUSTOMERS` customers exist)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "502":
+          $ref: "#/components/responses/Upstream"
+        "503":
+          description: Every port of `MD_PROXY_PORT_RANGE` is held by a live customer (`no_ports`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/customers/{id}:
+    get:
+      operationId: getCustomer
+      tags: [customers]
+      summary: The record, status refreshed from the runtime; password only with `reveal=true`.
+      parameters:
+        - $ref: "#/components/parameters/CustomerId"
+        - name: reveal
+          in: query
+          required: false
+          description: "`true` (or `1`) adds `proxy.password`; the portal audits each reveal. Never after a purge."
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The record.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Customer"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/customers/{id}/mgmt/{path}:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+      - name: path
+        in: path
+        required: true
+        description: |
+          The box management path. **Allowlist** (R24; QA F1) — exactly these, after the path is
+          taken undecoded from the request target, percent-decoded once and split into segments
+          (any remaining `%`, a `\`, `?`, `#`, a non-printable or non-ASCII character, an empty
+          segment, `.` or `..` is refused; the target URL is rebuilt from the validated segments):
+          `GET healthz`; `GET v1/switchboard`; `PUT v1/switchboard/{class}` (`^[a-z0-9._:-]{1,253}$`,
+          no `..`); `GET v1/notices`; `POST v1/notices/{uuid}/{enable_egress|enable_capture}`;
+          `GET v1/activity`; `POST v1/activity/{digits}/undo`; `GET v1/audit/{head|verify|events}`;
+          `GET v1/orecart/summary`; `GET v1/education/{tracker-view|lessons}`; `POST v1/education/ask`.
+          Anything else — including `v1/identity`, `v1/inbox`, `v1/account/*` and every dot-segment
+          or encoded spelling of them — is 403 `not_relayed` and never reaches the box. A query
+          string is accepted only on an allowlisted GET (≤ 512 bytes, `A-Za-z0-9_=&.,:%-`, no `..`).
+        schema:
+          type: string
+    get:
+      operationId: mgmtGet
+      tags: [mgmt]
+      summary: Relay a GET to `http://md-customer-<id>:8080/{path}` with the stored token.
+      responses:
+        default:
+          $ref: "#/components/responses/Relayed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotRelayed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Purged"
+        "502":
+          $ref: "#/components/responses/Upstream"
+    put:
+      operationId: mgmtPut
+      tags: [mgmt]
+      summary: Relay a PUT (JSON body passed through) with the stored token.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {}
+      responses:
+        default:
+          $ref: "#/components/responses/Relayed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotRelayed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Purged"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "502":
+          $ref: "#/components/responses/Upstream"
+    post:
+      operationId: mgmtPost
+      tags: [mgmt]
+      summary: Relay a POST (JSON body passed through) with the stored token.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {}
+      responses:
+        default:
+          $ref: "#/components/responses/Relayed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotRelayed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Purged"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "502":
+          $ref: "#/components/responses/Upstream"
+    delete:
+      operationId: mgmtDelete
+      tags: [mgmt]
+      summary: Relay a DELETE with the stored token (any method is relayed; these four are listed).
+      responses:
+        default:
+          $ref: "#/components/responses/Relayed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotRelayed"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Purged"
+        "502":
+          $ref: "#/components/responses/Upstream"
+
+  /v1/customers/{id}/site/{path}:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+      - name: path
+        in: path
+        required: true
+        description: |
+          The site path. The empty path (`/v1/customers/{id}/site` and `…/site/`) means `GET /`.
+          **Allowlist**: exactly the method and path pairs of `contracts/site/README.md` §4.1-§4.3
+          (page, `assets/{file}`, `api/md/…`, `ui/…`), after the same normalisation as the
+          management relay (path taken undecoded, percent-decoded once, any remaining `%`, `\`,
+          `?`, `#`, non-printable or non-ASCII character, empty segment, `.` or `..` refused; the
+          target URL is rebuilt from the validated segments). Anything else — the PocketBase admin
+          UI `_/…`, `api/collections/…`, `api/admins`, `api/superusers`, `api/files`, `api/realtime`,
+          `api/batch`, `api/backups`, `api/logs`, `api/settings`, `api/health` — is 403 `not_relayed`
+          and the site is not called. A query string is accepted only on an allowlisted GET (≤ 512
+          bytes, `A-Za-z0-9_=&.,:%-`).
+        schema:
+          type: string
+    get:
+      operationId: siteGet
+      tags: [site]
+      summary: Relay to the customer's site (see the path description; same for PUT, POST, DELETE).
+      description: |
+        Forwarded to `http://md-customer-<id>-site:8090/{path}` with `X-MD-Site-Token` added. Only
+        the request `Content-Type` is forwarded (no cookie, no `Authorization`); the request body is
+        capped at 64 KiB (413). The answer is the site's status, `Content-Type` and body (≤ 2 MiB,
+        else 502 `site_response_too_large`); every other response header is dropped. The site is
+        called with a 10 s timeout and no environment proxy; unreachable or timing out is 502
+        `site_unavailable`. A customer without a site (created before the site existed, or whose
+        site creation failed) gets it created first (lazily, at most once at a time). With
+        `MD_SITE_ENABLED=false` every call is 404 `site_disabled`. Unknown customer 404
+        `not_found`; purged 409 `customer_purged`.
+      responses:
+        "200":
+          description: The site's own answer (any status it gave), `Content-Type` and body only.
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/NotRelayed"
+        "404":
+          description: "`not_found`, or `site_disabled` when `MD_SITE_ENABLED=false`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          $ref: "#/components/responses/Purged"
+        "413":
+          $ref: "#/components/responses/TooLarge"
+        "502":
+          description: "`site_unavailable` or `site_response_too_large`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    put:
+      operationId: sitePut
+      tags: [site]
+      summary: As `GET`; see the allowlist.
+      responses:
+        "200":
+          description: The site's own answer.
+    post:
+      operationId: sitePost
+      tags: [site]
+      summary: As `GET`; see the allowlist.
+      responses:
+        "200":
+          description: The site's own answer.
+    delete:
+      operationId: siteDelete
+      tags: [site]
+      summary: As `GET`; see the allowlist.
+      responses:
+        "200":
+          description: The site's own answer.
+
+  /v1/capacity:
+    get:
+      operationId: getCapacity
+      tags: [ops]
+      summary: How full the host is.
+      description: |
+        `customers` is the number of non-purged customers; `max` is `MD_MAX_CUSTOMERS` (default: the
+        size of `MD_PROXY_PORT_RANGE`); `warn` is `MD_WARN_CUSTOMERS` (default: 80 % of `max`,
+        rounded down). `state` is `full` at or above `max`, `warn` at or above `warn`, else `ok`.
+      responses:
+        "200":
+          description: The capacity.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Capacity"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/customers/{id}/export:
+    post:
+      operationId: exportCustomer
+      tags: [customers]
+      summary: The box's `POST /v1/account/export`, answered unchanged (R116, A-15).
+      description: |
+        Calls the container's export with the stored token and returns the box's status and JSON
+        body byte for byte: on 200 `{ "bundle_id", "migration_key", "bundle": { "alg", "nonce",
+        "ct" }, "size_bytes" }` (I11 `contracts/I11/`). The hosting layer stores nothing of it and
+        logs only sizes. The portal shows the key once and offers the bundle as a download.
+      parameters:
+        - $ref: "#/components/parameters/CustomerId"
+      responses:
+        "200":
+          description: The box's export answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExportPassthrough"
+        default:
+          $ref: "#/components/responses/Relayed"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Purged"
+        "502":
+          $ref: "#/components/responses/Upstream"
+
+  /v1/customers/{id}/purge:
+    post:
+      operationId: purgeCustomer
+      tags: [customers]
+      summary: Audited purge of the hosted copy (R5), then container and volume removal.
+      description: |
+        Order: status `purging` → the box's own `POST /v1/account/purge` (which appends the audited
+        `hosting.purge` event and switches everything off) must answer 2xx — unless the runtime
+        reports the container missing, in which case there is no box to ask → `stop_and_remove`
+        with the volume → status `purged`, `purged_at` set, password and token blanked, the port
+        released. The customer's site container and volume are removed as well (after the box's);
+        a customer without a site purges the same way. A failure leaves the row `purging` so the
+        call can be repeated. Idempotent once purged (same `purged_at`).
+      parameters:
+        - $ref: "#/components/parameters/CustomerId"
+      responses:
+        "200":
+          description: Purged.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PurgeResult"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          description: "`box_purge_failed` (the box refused), `box_unavailable` or `runtime`; the row stays `purging`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+components:
+  securitySchemes:
+    hostingToken:
+      type: http
+      scheme: bearer
+      description: The deployment's hosting token (`MD_HOSTING_TOKEN`), held by the portal. Empty = closed (every `/v1` call is 401).
+
+  parameters:
+    CustomerId:
+      name: id
+      in: path
+      required: true
+      description: The hosting controller's `customer_id` (UUID v4), as returned by `POST /v1/customers`.
+      schema:
+        type: string
+
+  responses:
+    BadRequest:
+      description: "The body is not `{ \"customer_ref\": <non-empty string> }`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: Missing or invalid `hostingToken`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: No customer with that id (`not_found`; the message carries no identifier).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotRelayed:
+      description: The management path is not relayed by the hosting layer (`not_relayed`, R24).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Purged:
+      description: The customer was purged (`customer_purged`); nothing further is done for it.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Upstream:
+      description: "`mailbox_unavailable`, `runtime`, `box_unavailable` or `box_purge_failed`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooLarge:
+      description: The request body exceeds 64 KiB (refused before any handler runs; QA F4).
+      content:
+        text/plain:
+          schema:
+            type: string
+    Relayed:
+      description: The box's own status and body, passed through unchanged (its `Content-Type` kept).
+      content:
+        application/json:
+          schema: {}
+
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status, service, version]
+      properties:
+        status:
+          type: string
+          const: ok
+        service:
+          type: string
+          const: md-hosting
+        version:
+          type: string
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum: [bad_request, unauthorized, not_found, not_relayed, customer_purged, no_ports, mailbox_unavailable, runtime, box_unavailable, box_purge_failed, store, rng, at_capacity, site_disabled, site_unavailable, site_response_too_large]
+        message:
+          type: string
+          description: Human text; never names a customer, container, port or token.
+
+    ProvisionRequest:
+      type: object
+      additionalProperties: false
+      required: [customer_ref]
+      properties:
+        customer_ref:
+          type: string
+          minLength: 1
+          description: The portal's reference (its user id). Unique; the hosting layer never looks inside it.
+
+    CustomerStatus:
+      type: string
+      enum: [provisioning, running, healthy, purging, purged, error]
+      description: |
+        `provisioning` — row written, container created or starting; `running` — the container runs,
+        health not confirmed; `healthy` — the image's healthcheck passes; `purging` — a purge is in
+        progress; `purged` — done (R5); `error` — creation failed, or the runtime reports the
+        container stopped or missing.
+
+    RuntimeStatus:
+      type: string
+      enum: [creating, running, healthy, stopped, missing]
+      description: The runtime's raw view at the last poll (`null` when it was not polled).
+
+    ProxySettings:
+      type: object
+      additionalProperties: false
+      required: [host, port, username]
+      properties:
+        host:
+          type: string
+          description: "`MD_PUBLIC_HOST` — what the customer puts in the device's proxy settings."
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          description: The customer's published proxy port (from `MD_PROXY_PORT_RANGE`).
+        username:
+          type: string
+          pattern: "^md-[0-9a-f]{8}$"
+        password:
+          type: string
+          description: 24 random bytes, base64url. Present on `POST /v1/customers` and `GET …?reveal=true` only; never after a purge.
+
+    SiteStatus:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [starting, healthy, unhealthy, absent]
+          description: |
+            The site container as the runtime reports it: `starting` (created, not yet healthy),
+            `healthy`, `unhealthy` (stopped or missing), `absent` (the customer has no site: site
+            disabled, created before the site existed, or purged). No token is ever shown.
+
+    Capacity:
+      type: object
+      additionalProperties: false
+      required: [customers, max, warn, state]
+      properties:
+        customers:
+          type: integer
+          minimum: 0
+        max:
+          type: integer
+        warn:
+          type: integer
+        state:
+          type: string
+          enum: [ok, warn, full]
+
+    Customer:
+      type: object
+      additionalProperties: false
+      required: [customer_id, status, runtime, proxy, created_at, purged_at]
+      properties:
+        customer_id:
+          type: string
+          description: UUID v4.
+        status:
+          $ref: "#/components/schemas/CustomerStatus"
+        runtime:
+          oneOf:
+            - $ref: "#/components/schemas/RuntimeStatus"
+            - type: "null"
+        proxy:
+          $ref: "#/components/schemas/ProxySettings"
+        created_at:
+          type: string
+          description: RFC 3339 UTC.
+        purged_at:
+          type: [string, "null"]
+          description: RFC 3339 UTC once purged.
+        site:
+          $ref: "#/components/schemas/SiteStatus"
+
+    PurgeResult:
+      type: object
+      additionalProperties: false
+      required: [status, purged_at]
+      properties:
+        status:
+          type: string
+          const: purged
+        purged_at:
+          type: string
+          description: RFC 3339 UTC.
+
+    ExportPassthrough:
+      type: object
+      description: The box's export answer, unchanged (see `contracts/I11/`); listed here for the reader only.
+      required: [bundle_id, migration_key, bundle, size_bytes]
+      properties:
+        bundle_id:
+          type: string
+        migration_key:
+          type: string
+          description: base64 of the random 32-byte key (A-15). Shown once by the portal; never stored by hosting.
+        bundle:
+          type: object
+          required: [alg, nonce, ct]
+          properties:
+            alg:
+              type: string
+              const: AES-256-GCM
+            nonce:
+              type: string
+            ct:
+              type: string
+        size_bytes:
+          type: integer
+        verification:
+          type: object
+          description: The migration check of this bundle (`contracts/I11/README.md`, "Migration check"). The portal keeps a hash of `code` and never shows it.
+          required: [code, connections, classes, chain_length]
+          properties:
+            code:
+              type: string
+              pattern: '^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$'
+            connections:
+              type: integer
+            classes:
+              type: integer
+            chain_length:
+              type: integer

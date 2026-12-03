@@ -1,0 +1,35 @@
+# Staff-only local override: every published port bound to 127.0.0.1, sign-up invited.
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up --build -d
+# Secrets are NOT here: scripts/gen-secrets.sh writes them to .env (mode 0600, git-ignored).
+# `!override` replaces the base `ports` list instead of appending to it. It needs Compose >= 2.24:
+# older plugins (e.g. v2.21) silently IGNORE the tag and append, which leaves the base 0.0.0.0
+# bindings in place. Check with `docker compose version` and verify with `... config | grep host_ip`.
+services:
+  mailbox:
+    ports: !override
+      - "127.0.0.1:8100:8100"
+  layer1:
+    ports: !override
+      - "127.0.0.1:8101:8101"
+  inference-sim:
+    ports: !override
+      - "127.0.0.1:8102:8102"
+  localdefender-a:
+    ports: !override
+      - "127.0.0.1:13128:3128"
+      - "127.0.0.1:8080:8080"
+  localdefender-box:
+    ports: !override
+      - "127.0.0.1:13129:3128"
+      - "127.0.0.1:8081:8080"
+  payments-sim:
+    ports: !override
+      - "127.0.0.1:8103:8103"
+  hosting:
+    ports: !override
+      - "127.0.0.1:8104:8104"
+  portal:
+    ports: !override
+      - "127.0.0.1:8000:8000"
+    environment:
+      MD_SIGNUP_MODE: invited
