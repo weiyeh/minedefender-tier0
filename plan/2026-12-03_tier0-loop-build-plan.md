@@ -44,11 +44,11 @@ All of this is on ext4. `/mnt/opt` ignores `chmod` and four tests fail there.
 
 | Thing | Name |
 |---|---|
-| Working copy | `/home/weiyeh/minedefender-tier0` |
+| Working copy | `/mnt/tmp/minedefender-tier0` |
 | Integration branch | `integration` (holds the first commit; `main` stays unborn until the owner merges) |
 | Order branch | `wo/<order>` from the tip of `integration`, for example `wo/01` |
 | Correction branch | `wo/<order>-c<n>` |
-| Order worktree | `/home/weiyeh/md-wo/<order>` |
+| Order worktree | `/mnt/tmp/md-wo/<order>` |
 | Level tag | `level-<n>-pass` on `integration`, set by the executor after the architect's ACCEPT |
 
 Rules:
@@ -202,7 +202,7 @@ issued.
 | # | Where | Correction | From |
 |---|---|---|---|
 | K1 | Work orders section 1, "Branch and workspace"; header | Branches come from `integration`; an opus executor merges order branches into `integration`; the owner merges `integration` to `main` | owner, 2026-12-03 |
-| K2 | WO-00 | The copy goes to `/home/weiyeh/minedefender-tier0`; the first commit is made on `integration`; `.gitignore` gains `node_modules/`, `config/`, `graphify-out/`; the two stray `config/` folders made by the unrelated `codex` program are not copied | G2; review F01 |
+| K2 | WO-00 | The copy goes to `/mnt/tmp/minedefender-tier0`; the first commit is made on `integration`; `.gitignore` gains `node_modules/`, `config/`, `graphify-out/`; the two stray `config/` folders made by the unrelated `codex` program are not copied | G2; review F01 |
 | K3 | WO-01 | Section 6 of this plan is added to its SPEC and PASS | owner; review F10 |
 | K4 | WO-03 | A value computed during the build cannot be an image label. The content id is written to `/etc/md/content-id` inside each image and read by `scripts/content-id.sh <image>` | review F03 |
 | K5 | Every order | FACTS cite a symbol or a quoted line, not a line number. A changed line number is not a stop; a missing symbol is | review F04 |
@@ -255,7 +255,7 @@ not depend on it continues.
 
 | Decision | Answer | Source |
 |---|---|---|
-| G2 working copy | `/home/weiyeh/minedefender-tier0` | `CLAUDE.md`: keep the working copy on ext4 |
+| G2 working copy | `/mnt/tmp/minedefender-tier0` | `CLAUDE.md`: keep the working copy on ext4 |
 | G5 bind address | loopback | `CLAUDE.md`: never expose a service on a public address |
 | G6 loop home | a new folder, as design 5.1 | `CLAUDE.md`: temporary and state files stay out of `/tmp` |
 | G8 notices | desktop notice with no feedback text | feedback text is untrusted and may hold customer data |

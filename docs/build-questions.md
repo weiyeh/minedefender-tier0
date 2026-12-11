@@ -13,7 +13,7 @@ Sources: `kb/` is this repository's knowledge base; `MD kb/` is
 
 | # | Date | Asked by | Question | Answer | Source |
 |---|---|---|---|---|---|
-| BQ-01 | 2026-12-03 | architect | Where does the working copy live (G2)? | `/home/weiyeh/minedefender-tier0` | `CLAUDE.md`: keep the working copy on ext4 |
+| BQ-01 | 2026-12-03 | architect | Where does the working copy live (G2)? | `/mnt/tmp/minedefender-tier0` | `CLAUDE.md`: keep the working copy on ext4 |
 | BQ-02 | 2026-12-03 | architect | Which branch holds the first commit, when no agent may commit to `main`? | `integration`; `main` stays unborn until the owner merges | owner's instruction of 2026-12-03 |
 | BQ-03 | 2026-12-03 | architect | May a gate step be skipped when its tool is missing? | No. A missing tool is a failure; every step must leave a complete artifact | owner's instruction of 2026-12-03; plan section 6 |
 | BQ-04 | 2026-12-03 | architect | Are the two stray `config/` folders part of the product? | No. They were made by an unrelated program started by mistake; they are not copied or committed | `kb/2026-12-03_215534_feedback-loop-build-gates-and-external-review.md` |
@@ -28,3 +28,9 @@ Sources: `kb/` is this repository's knowledge base; `MD kb/` is
 | BQ-09 | 2026-12-04 | Does the owner give G10 (one ruling for the loop's contract changes), G12 (image build and stack changes, `age`, `CLAUDE.md` amendments) and G9 (unattended AI sessions)? | They are the owner's decisions in design section 14; `CLAUDE.md` requires a recorded ruling for a contract change | Every order except 01 and 12 |
 | BQ-07 | 2026-12-03 | May customers' feedback text go to a remote model for triage (G11, OQ-04)? | The plan conflicts with architectural Principle 1 and the owner's principles 5 and 6 | WO-13 (triage part), WO-14 |
 | BQ-08 | 2026-12-03 | May the limit of three active agents be raised, so a level of four orders runs at once with QA beside it? | Routing policy section 5: only the operator may raise it | Nothing; speed only |
+
+## Escalations (three failed QA rounds on one order; routing policy section 10)
+
+| # | Date | Order | Repeated failure | Root cause | Changed strategy |
+|---|---|---|---|---|---|
+| E-01 | 2026-12-04 | 01 | Score item B2 failed three rounds: each fix left another way for the caller of the gate to obtain a wrong `PASS` (flag, then environment variable) | A defect in the specification, not the builder: the order let the caller supply the commit and tree state, and treated the result like one read from git. The floor rule compared one parent only | The specification is changed: a verdict records its `provenance`; supplied values never produce the repository's evidence file; the flags are refused wherever a `.git` exists. The floor is compared with its whole history. A new opus builder continues from the handover |

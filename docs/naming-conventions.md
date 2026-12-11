@@ -1,6 +1,6 @@
 # Naming conventions and shared-name registry: Tier 0 feedback loop
 
-Revision 1, 2026-12-04. Owner: the architect (Claude, Fable). Only the architect changes
+Revision 9, 2026-12-04. Owner: the architect (Claude, Fable). Only the architect changes
 this file.
 
 This is the one place where every name that more than one order, script or component must
@@ -36,13 +36,13 @@ Rules for builders and QA:
 
 | Name | Meaning |
 |---|---|
-| `/home/weiyeh/minedefender-tier0` | The working copy, on ext4 |
+| `/mnt/tmp/minedefender-tier0` | The working copy, on ext4 |
 | `/opt/git/minedefender-tier0` | The original copy; plans and notes are written here and copied across |
 | `integration` | Branch that receives every passed order |
 | `main` | The owner's branch. No agent commits to it, merges into it or moves it |
 | `wo/<order>` | An order's branch, for example `wo/03b` |
 | `wo/<order>-c<n>` | A correction to that order |
-| `/home/weiyeh/md-wo/<order>` | The order's worktree |
+| `/mnt/tmp/md-wo/<order>` | The order's worktree |
 | `level-<n>-pass` | Tag on `integration` after the architect accepts level `n` |
 | `WO-<order>: <summary>` | Commit message first line for build work |
 | `md-wo-<order>` | Compose project of an order's own stack |
@@ -345,3 +345,63 @@ when it gives them variables.
 Still to be named, by the order shown, with the architect's approval before merge: the
 fields of each schema in `ops/schemas/` (13), the JSON keys of `/ops/status` and of
 `md-deploy status` (22).
+
+## 13. Gate run folder (added 2026-12-04, revision 2; owner WO-01)
+
+| Name | Meaning |
+|---|---|
+| `tmp/verify/<run>/verdict.json` | The run's verdict. `tmp/verify/latest.json` is a copy that names the run folder |
+| `tmp/verify/<run>/verify.log` | The run's log |
+| `tmp/verify/<run>/steps/<nn>-<step>.json`, `.log` | One step's artifact and its log |
+| `tmp/verify/<run>/tests.json` | Every test that ran. Keys: `run`, `commit`, `rust_tests`, `acceptance_scenarios`, `site_tests` |
+| Gate flags | `--commit`, `--tree-clean`, `--no-fail-fast`, `--steps`, `--out`, `--base-tests <tests.json>` |
+| Verdict fields | `status`, `failed_step`, `failed_steps`, `exit_code`, `start`, `end`, `commit`, `tree_clean`, `steps_run`, `run`, `run_dir`, `log`, `tests`, `steps`, `missing_artifacts`, `incomplete_artifacts` |
+| Step artifact fields | `step`, `status`, `exit_code`, `command`, `commit`, `tree_clean`, `start`, `end`, `seconds`, `log`, `log_sha256`, `evidence` |
+| Evidence keys | build: `binaries`, `missing`; clippy: `tool_version`, `targets_checked`; test: `tests`, `crates`, `base_compared`, `base_tests_file`, `fewer_than_base`; site-test: `tests`, `node_version`; compose-config: `config_sha256`, `bytes`; any step: `tool_missing` |
+| Test results | `PASS`, `FAIL`, `IGNORED` |
+| Site test output line | `ok - <name>` or `not ok - <name>` |
+
+## 14. Loop skeleton details (added 2026-12-04, revision 2; owner WO-12)
+
+| Name | Meaning |
+|---|---|
+| `loop-lock [--wait <seconds>] -- <command>` | Runs the command under the lock. `--wait` is for tests; the default is 120 |
+| `skipped-busy` | Status word in `log/tick.log` for a tick that found the lock held |
+| `loop-alert fail`, `loop-alert ok` | Count a failed tick; reset the count |
+| `loop-intent begin <step> <subject>`, `end`, `show`, `fault <point>` | The intent marker and the fault point |
+| `scripts/tests/loop-skeleton.sh` | The skeleton's test script |
+| `log/tick.log` status words | `ok`, `fail`, `low-disk`, `skipped-busy` |
+| `log/tick-run.out`, `log/tick-run.err`, `log/propose-run.out`, `log/propose-run.err` | Output of the last tick and the last propose run started by n8n |
+| `log/alert.json` fields | `failures`, `last_notice` |
+| `~/.local/lib/md-loop/tests/` | Installed test scripts |
+| `~/.local/lib/md-loop/pinned.json` | What is installed: `commit`, `branch`, `source`, and `installed`, the list of installed names |
+| `ops/loop-install.list` | The list of source paths `loop-install` copies, one per line. An order that adds a loop script adds its line. Nothing else is installed |
+
+## 15. Gate details (added 2026-12-04, revision 4; owner WO-01)
+
+| Name | Meaning |
+|---|---|
+| `RUNNING` | Status in `tmp/verify/latest.json` while a run is in progress. Never a final verdict |
+| Gate exit codes | `0` verdict `PASS`; `1` verdict `FAIL` or `PARTIAL-PASS`; `2` wrong usage; `3` the gate could not run (a tool the gate itself needs is missing, the required-steps file is unreadable). A step's own exit code is kept only in its artifact |
+| `--allow-dirty` | Lets the gate run on a tree with uncommitted changes; the verdict is then `PARTIAL-PASS` at best. Without it a dirty tree is `FAIL` |
+| `ops/gate/test-floor.json` | The least number of tests the gate accepts. Fields: `rust` (crate name to count), `acceptance_scenarios`, `site_tests`, `reasons` (see the floor history rule below). A run with fewer is `FAIL`. Counts only go up, except with a recorded reason |
+| `scripts/tests/gate-verdict.sh` | Test script for the verdict function |
+| `evidence.binaries[]` keys | `name`, `sha256` |
+| `evidence.tests[]` keys | test step: `crate`, `kind`, `target`, `name`, `result`; site-test step: `name`, `result` |
+| `kind` values | `unit`, `integration`, `doc`, `acceptance` |
+| `evidence.crates[]` keys | `crate`, `tests`, `has_test_targets`, `floor` |
+| Scenario name in `tests.json` | `<feature> :: <scenario>` |
+| `evidence.floor_base` | test step: short commit of the newest ancestor that changed the floor file, or `none` when no ancestor has one |
+| Floor history rule | The gate reads the floor file in every ancestor commit that changed it. A count below the highest it has ever been needs an entry in `reasons` whose `what` is that key and whose `count` is not above the current count. `reasons` only grows: every ancestor's list is a prefix of the current one |
+| `note` | Verdict field, present only when `provenance` is `supplied`: fixed text saying the verdict is evidence only to the command that made the export |
+| `reasons[]` keys | `date`, `what` (`rust.<crate>`, `acceptance_scenarios` or `site_tests`), `count`, `why` |
+| `provenance` | Verdict field: `git` when commit and tree state were read from git; `supplied` when given by `--commit` and `--tree-clean`. A `supplied` run needs `--out`, never writes `tmp/verify/latest.json`, and is evidence only to the command that made the export (`gate-official`) |
+| `incomplete_artifacts[]` keys | `step` (or `null` for a problem that belongs to no step), `problems` |
+
+## 16. Tick log and alert details (added 2026-12-04, revision 5; owner WO-12)
+
+| Name | Meaning |
+|---|---|
+| `log/tick.log` line | `<UTC time> <status word>` then `key=value` fields separated by one space. Keys: `mode`, `hooks`, `seconds`, `reason` |
+| `reason` values | `internal-error`, `lock-status-<n>`, `hook-<file name>`, `low-disk` |
+| `loop-alert low-disk` | Raises the low-disk notice at once, then at most hourly. Called by `loop-tick` itself |

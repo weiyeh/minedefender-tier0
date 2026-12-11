@@ -98,5 +98,18 @@ Related notes: `privacy-education-as-test-oracle.md`, `source-privacy-education-
 | `2026-12-02_025251_per-customer-allocation-required-and-built.md` | What the owner requires for each new customer (R117: ports, path, own PocketBase, proxy page, password) beside what is built; open questions Q119 to Q121 |
 | `2026-12-03_215533_owner-key-principles-and-data-sale-privacy-statements.md` | The owner's seven key principles and statements of 2026-12-03 on buyers, expiry, identifiers, perturbation and mailboxes, each set beside the ruling that already covers it; not rulings yet. Open questions: `/opt/git/minedefender/docs/open_questions.md` |
 | `2026-12-03_215534_feedback-loop-build-gates-and-external-review.md` | How the loop is to be built: approvals only at requirements and release gates, a question gate, the knowledge base decides the rest; what the plan review of 2026-12-03 found and the re-plan proposed |
+| `2026-12-08_002818_md-wo-index-what-each-order-folder-proved-and-what-can-be-deleted.md` | Index of the 23 notes `2026-12-08_*_md-wo-<order>-what-it-proved.md`: what each order folder under `/mnt/tmp/md-wo` showed, how to reproduce it, where its evidence is archived (`../archive/md-wo/`), and what can be deleted. Start there for any of the 23 |
+| `2026-12-08_001744_proposal-formal-verification-what-we-gain-and-what-it-costs.md` | Proposal (not decided): formal verification weighed against this project's own defects; three approaches; one measured first step |
+| `2026-12-08_002500_proposal-formal-verification-tools-process-agents-and-people.md` | Proposal, second part: the tools, the nine-step process, which agent does what, and where a person is needed |
+| `2026-12-08_004500_md-wo-agent-effort-per-order-from-session-records.md` | How much agent effort each order took (agents, minutes, turns, tool calls, output tokens), measured from the session records of 2026-12-06 and 2026-12-07; the run time of each recipe is in each folder note's "How long it took" |
+| `2026-12-08_010500_build-host-environment-on-2026-12-08.md` | The build host on 2026-12-08: tool versions, machine, disks, the lock file's checksum; what is not recorded |
+| `2026-12-08_010600_md-wo-results-register-how-to-read-it.md` | The results register `md-wo-results-register/<order>.tsv`: one line per result of every order, its columns, how an agent uses it before redoing or changing anything |
+| `2026-12-08_*_md-wo-<order>-validity-environment-and-trace.md` (23 notes) | Companion to each folder note: what keeps each result valid and what voids it, the environment it was shown in, the trace from the owner's words to the test, where each result ends, how independent the check was, load sensitivity, dependencies, routing lessons, handling of the evidence, when to check again |
+| `2026-12-08_014316_symptom-index-known-failures-and-their-causes.md` | Symptom index: 122 known failures in ten areas (gate, regression suite, daily builds, time and load, Docker and host, gate sandbox, merging, reviews that never end, agents and sessions, the product), each with its known cause, how to confirm it and where it is written; seven patterns behind them. Search it before investigating a failure |
+
+This copy of the knowledge base is behind the working copy at `/mnt/tmp/minedefender-tier0/kb/`,
+which holds the notes of 2026-12-05 to 2026-12-07 (the takeover notes, how the loop is
+operated, the ARB's decisions, the owner's key guidance). The notes of 2026-12-08 above
+exist only here until the two are brought together.
 
 Notes dated 2026-11-18 and 2026-11-19 are indexed by the knowledge map.
